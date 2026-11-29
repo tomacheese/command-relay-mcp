@@ -146,9 +146,25 @@ func TestSnapshot_IdleSnapshotExpires(t *testing.T) {
 	}
 }
 
+// closeSnapshotsOnCleanup releases snapshots a test leaves open: Windows cannot
+// delete a temp directory that holds an open file. Call it after t.TempDir so
+// it runs first.
+func closeSnapshotsOnCleanup(t *testing.T, h *FileHandlers) {
+	t.Helper()
+	t.Cleanup(func() {
+		h.snapMu.Lock()
+		defer h.snapMu.Unlock()
+		for id, s := range h.snapshots {
+			s.file.Close()
+			delete(h.snapshots, id)
+		}
+	})
+}
+
 func TestSnapshot_LimitsOpenSnapshots(t *testing.T) {
 	h := &FileHandlers{}
 	dir := t.TempDir()
+	closeSnapshotsOnCleanup(t, h)
 	var ids []string
 	var paths []string
 	for i := 0; i < maxSnapshots; i++ {
@@ -167,6 +183,7 @@ func TestSnapshot_LimitsOpenSnapshots(t *testing.T) {
 func TestSnapshot_RejectsBadRequests(t *testing.T) {
 	h := &FileHandlers{}
 	dir := t.TempDir()
+	closeSnapshotsOnCleanup(t, h)
 	a := writeTemp(t, dir, "a", "0123456789")
 	b := writeTemp(t, dir, "b", "0123456789")
 	open := mustRead(t, h, FileReadParams{Path: a, Snapshot: true, MaxBytes: ptr(1)})
