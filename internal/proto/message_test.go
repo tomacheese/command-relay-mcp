@@ -48,3 +48,43 @@ func TestResponseErrorRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestCapabilitiesJSONOmitsUnreportedFields(t *testing.T) {
+	data, err := json.Marshal(Capabilities{CommandExec: true})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `{"command_read":false,"command_exec":true,"process":false,"filesystem":false}`
+	if string(data) != want {
+		t.Fatalf("json = %s, want %s", data, want)
+	}
+
+	var got Capabilities
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if got.Docker != nil || got.Tmux != nil || got.SandboxUnavailableReason != "" {
+		t.Fatalf("unreported fields decoded as set: %+v", got)
+	}
+}
+
+func TestCapabilitiesJSONRoundTripsReportedFields(t *testing.T) {
+	yes, no := true, false
+	in := Capabilities{CommandExec: true, Docker: &yes, Tmux: &no, SandboxUnavailableReason: "why"}
+	data, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `{"command_read":false,"command_exec":true,"process":false,"filesystem":false,"docker":true,"tmux":false,"sandbox_unavailable_reason":"why"}`
+	if string(data) != want {
+		t.Fatalf("json = %s, want %s", data, want)
+	}
+
+	var got Capabilities
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if got.Docker == nil || !*got.Docker || got.Tmux == nil || *got.Tmux || got.SandboxUnavailableReason != "why" {
+		t.Fatalf("got %+v", got)
+	}
+}

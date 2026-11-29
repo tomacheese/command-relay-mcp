@@ -134,8 +134,11 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	d.Handle(proto.MethodFileDelete, fileHandlers.Delete)
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
 
-	agentCfg := agent.Config{DeviceID: deviceID, DeviceSecret: deviceSecret, GatewayURL: gatewayURL}
-	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true}
+	agentCfg := agent.Config{DeviceID: deviceID, DeviceSecret: deviceSecret, GatewayURL: gatewayURL, AgentVersion: "e2e-test"}
+	_, dockerErr := exec.LookPath("docker")
+	_, tmuxErr := exec.LookPath("tmux")
+	hasDocker, hasTmux := dockerErr == nil, tmuxErr == nil
+	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true, Docker: &hasDocker, Tmux: &hasTmux}
 	conn := agent.NewConnection(agentCfg, d, caps)
 	go conn.Run(ctx)
 }
@@ -202,6 +205,13 @@ func TestE2E_DevicesListAndPing(t *testing.T) {
 	h.callTool(t, "devices_list", nil, &list)
 	if len(list.Devices) != 1 || list.Devices[0].DeviceID != "e2e-device" {
 		t.Fatalf("devices = %+v", list.Devices)
+	}
+	got := list.Devices[0]
+	if !got.Connected || got.LastSeenAt != "" || got.AgentVersion != "e2e-test" {
+		t.Fatalf("entry = %+v, want connected, no last_seen_at, agent_version e2e-test", got)
+	}
+	if got.Capabilities.Docker == nil || got.Capabilities.Tmux == nil {
+		t.Fatalf("capabilities = %+v, want docker and tmux reported", got.Capabilities)
 	}
 
 	var ping agent.PingResult

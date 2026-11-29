@@ -12,6 +12,9 @@ type GatewayConfig struct {
 	MCPListenAddress   string
 	AgentListenAddress string
 	AgentSecret        string // shared secret every Agent must present
+	// DeviceRegistryPath enables persisting the known-device list to this
+	// JSON file; empty keeps it in memory only.
+	DeviceRegistryPath string
 }
 
 func LoadGatewayConfig() GatewayConfig {
@@ -19,6 +22,7 @@ func LoadGatewayConfig() GatewayConfig {
 		MCPListenAddress:   envOr("MCP_LISTEN_ADDRESS", ":8080"),
 		AgentListenAddress: envOr("AGENT_LISTEN_ADDRESS", ":8081"),
 		AgentSecret:        os.Getenv("AGENT_SHARED_SECRET"),
+		DeviceRegistryPath: os.Getenv("DEVICE_REGISTRY_PATH"),
 	}
 }
 

@@ -99,6 +99,55 @@ func TestConnection_MultiplexesConcurrentRequests(t *testing.T) {
 	}
 }
 
+// TestConnection_HelloCarriesReportedCapabilities checks that the
+// capabilities handed to NewConnection reach the Gateway in the hello,
+// including the optional Docker/tmux and sandbox-reason fields.
+func TestConnection_HelloCarriesReportedCapabilities(t *testing.T) {
+	helloCh := make(chan proto.Hello, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		defer c.CloseNow()
+		_, data, err := c.Read(context.Background())
+		if err != nil {
+			t.Errorf("read hello: %v", err)
+			return
+		}
+		var hello proto.Hello
+		if err := json.Unmarshal(data, &hello); err != nil {
+			t.Errorf("unmarshal hello: %v", err)
+			return
+		}
+		helloCh <- hello
+	}))
+	defer srv.Close()
+
+	yes, no := true, false
+	caps := proto.Capabilities{CommandExec: true, Docker: &yes, Tmux: &no, SandboxUnavailableReason: "no sandbox here"}
+	cfg := Config{DeviceID: "pine", DeviceSecret: "s3cr3t", AgentVersion: "v9.9.9", GatewayURL: "ws" + srv.URL[len("http"):]}
+	conn := NewConnection(cfg, NewDispatcher(), caps)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go conn.Run(ctx)
+	defer cancel()
+
+	select {
+	case hello := <-helloCh:
+		if hello.AgentVersion != "v9.9.9" {
+			t.Fatalf("agent_version = %q, want v9.9.9", hello.AgentVersion)
+		}
+		got := hello.Capabilities
+		if got.Docker == nil || !*got.Docker || got.Tmux == nil || *got.Tmux || got.SandboxUnavailableReason != "no sandbox here" {
+			t.Fatalf("capabilities = %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("did not receive a hello in time")
+	}
+}
+
 // TestConnection_HandshakeAndRoundTrip spins up a minimal fake Gateway
 // WS endpoint, then verifies the real agent Connection sends a valid
 // hello and answers a request/response round trip.

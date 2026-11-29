@@ -103,6 +103,10 @@ func TestRegistry_CloseAllDropsRealConnectionsAndClearsTheRegistry(t *testing.T)
 	if _, ok := reg.Get("pine"); ok {
 		t.Fatal("registry should be empty after CloseAll")
 	}
+	list := reg.List()
+	if len(list) != 1 || list[0].DeviceID != "pine" || list[0].Connected || list[0].LastSeenAt.IsZero() {
+		t.Fatalf("List after CloseAll = %+v, want pine offline with a last-seen time", list)
+	}
 	// The Agent's real connection must have been closed server-side too,
 	// not just removed from the registry — otherwise it would hang
 	// instead of erroring and reconnecting.
