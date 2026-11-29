@@ -116,7 +116,7 @@ The file holds device metadata only, never `AGENT_SHARED_SECRET` or any device s
 
 ### Agent
 
-The Agent runs on Linux (amd64, arm64) and Windows (amd64). Sandboxed `command_read` is Linux-only (Landlock); on Windows `command_read` returns an unsupported error and the Agent never falls back to running it unsandboxed.
+The Agent runs on Linux (amd64, arm64) and Windows (amd64). Sandboxed `command_read` uses Landlock on Linux and an AppContainer on Windows (see [Sandboxed `command_read` on Windows](#sandboxed-command_read-on-windows) for the differences). Where the sandbox cannot be set up, `command_read` returns an unsupported error and the Agent never falls back to running it unsandboxed.
 
 #### Linux
 
@@ -162,6 +162,24 @@ Things to know:
 - The service log is written to `LOG_FILE_PATH` (`agent.log` in the data directory, one rotated generation). `LOG_FILE_PATH` also works on Linux; empty means stderr.
 - The service environment, including `DEVICE_SECRET`, is stored in the service's registry key, which local users can read. Treat the secret as visible to local users of that machine.
 - Auto-update is enabled by default for the service. The updater needs the right to stop and start the service; a `user` account that is not a local administrator usually lacks it, so the update then fails without changing anything and is logged. The update log is `command-relay-agent.exe.update.log` next to the installed binary. A failed update restores the previous binary.
+
+##### Sandboxed `command_read` on Windows
+
+Each `command_read` command runs in an AppContainer (profile `command-relay-read`, no capabilities) inside its own Job Object, and the Agent itself stays unsandboxed. Like the Linux Landlock sandbox it gives a read-only filesystem except a per-call scratch directory, no network access (loopback and DNS included), and never runs the command unsandboxed: if any per-call setup step fails, `command_read` returns `sandbox_violation` and the command does not run; if the startup probe fails, `command_read` returns an unsupported error.
+
+By default the Agent grants the AppContainer-only SID an inheritable read ACE on the root of every fixed local drive when it starts, so the whole filesystem is readable. `COMMAND_READ_ROOTS` (semicolon-separated absolute directories) narrows that scope; an invalid entry disables `command_read` with a log message. The grants are recorded in `sandbox-grants.json` next to the history database, removed again when a root leaves the setting, and removed by `uninstall`. The grantee is only the dedicated SID. Starting the Agent for the first time after enabling this waits for the grants before connecting to the Gateway; the duration is logged.
+
+Differences from the Linux sandbox:
+
+- Reads cover what the grant propagates to. Folders with a protected (non-inheriting) DACL, such as another user's profile, objects with an explicit deny, and anything the Agent's account cannot change the DACL of stay unreadable.
+- A `LocalSystem` service cannot start PowerShell (Windows PowerShell 5.1 or PowerShell 7) inside the container, so there `command_read` is unsupported when the default shell is PowerShell. Install with `--account user` to use it. `uninstall` removes the profile of the invoking account only, so the profile folder of a `LocalSystem` service stays behind.
+- PowerShell 7.4.x cannot load its core cmdlets in the container unless the drive root itself is readable, which the default (all fixed drives) satisfies. With a narrowing `COMMAND_READ_ROOTS` the startup probe notices and disables `command_read` with a log message; use PowerShell 7.6 or newer, Windows PowerShell 5.1, or include the drive root.
+- PowerShell (Windows PowerShell 5.1 and PowerShell 7 alike) runs in ConstrainedLanguage mode in the container: .NET method calls and `New-Object` of non-core types fail, so use native programs for such tasks.
+- `TEMP` and `TMP` point to a read-only folder and cannot be pointed at the scratch directory. The scratch directory path is in `RC_SANDBOX_SCRATCH_DIR`; a command that writes to `%TEMP%` fails.
+- Output is not UTF-8; it stays in the console's code page, so non-ASCII text can be garbled.
+- Every process a command started is killed when its shell exits, because the scratch directory is removed then. On Linux a detached descendant can outlive the command.
+- To make the null device writable the Agent adds a read/write ACE for the dedicated SID on it, and it adds an ACE for that SID on its window station and desktop (PowerShell needs it to start). Both live in memory only and are re-applied at start.
+- A location whose DACL grants write to `ALL APPLICATION PACKAGES` or to the sandbox SID itself would stay writable.
 
 ## 🔧 Development
 

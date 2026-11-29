@@ -100,6 +100,21 @@ func TestServiceEnv_KeepsExplicitPaths(t *testing.T) {
 	}
 }
 
+func TestServiceEnv_PassesCommandReadRoots(t *testing.T) {
+	environ := []string{"DEVICE_ID=a", "DEVICE_SECRET=b", "GATEWAY_URL=c", `COMMAND_READ_ROOTS=D:\repos;E:\data`}
+	got, err := serviceEnv(environ, `C:\data`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"DEVICE_ID=a", "DEVICE_SECRET=b", "GATEWAY_URL=c",
+		`HISTORY_DB_PATH=C:\data\history.db`, `LOG_FILE_PATH=C:\data\agent.log`, `COMMAND_READ_ROOTS=D:\repos;E:\data`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("serviceEnv = %q, want %q", got, want)
+	}
+}
+
 func TestServiceEnv_RequiresIdentity(t *testing.T) {
 	for _, missing := range []string{"DEVICE_ID", "DEVICE_SECRET", "GATEWAY_URL"} {
 		environ := []string{"DEVICE_ID=a", "DEVICE_SECRET=b", "GATEWAY_URL=c"}

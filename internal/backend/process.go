@@ -1,6 +1,14 @@
 package backend
 
-import "io"
+import (
+	"errors"
+	"io"
+)
+
+// ErrSandboxSetup marks a sandbox backend failure that happened before the
+// command ran, so the command never executed. Callers report it as a sandbox
+// failure, never as a plain error and never by running the command unsandboxed.
+var ErrSandboxSetup = errors.New("sandbox setup failed")
 
 // StartOptions describes a process to launch.
 type StartOptions struct {

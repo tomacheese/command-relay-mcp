@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/mgr"
 
+	"command-relay-mcp/internal/backend"
 	"command-relay-mcp/internal/winsvc"
 )
 
@@ -203,11 +204,43 @@ func runUninstall() error {
 	if err := winsvc.Stop(s, serviceWaitTimeout); err != nil {
 		return err
 	}
+	// The service's registry key, and with it its HISTORY_DB_PATH, is gone
+	// once the service is deleted.
+	statePath := ""
+	if historyDB := serviceEnvValue("HISTORY_DB_PATH"); historyDB != "" {
+		statePath = grantStatePath(historyDB)
+	} else {
+		fmt.Fprintln(os.Stderr, "warning: cannot read HISTORY_DB_PATH from the service environment; only the fixed drive roots will be revoked, not COMMAND_READ_ROOTS entries")
+	}
 	if err := s.Delete(); err != nil {
 		return fmt.Errorf("delete service %s: %w", winsvc.Name, err)
 	}
 	fmt.Printf("removed service %s; the install and data directories were left in place\n", winsvc.Name)
+	if err := revokeSandboxGrants(backend.AppContainerProfileName, statePath); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: the command_read sandbox grants were not fully removed: %v\n", err)
+	}
 	return nil
+}
+
+// serviceEnvValue returns a value from the service's stored Environment, or
+// "" when the key or value is missing.
+func serviceEnvValue(name string) string {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+winsvc.Name, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer key.Close()
+	env, _, err := key.GetStringsValue("Environment")
+	if err != nil {
+		return ""
+	}
+	prefix := name + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix)
+		}
+	}
+	return ""
 }
 
 func runStart() error {
