@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"log"
 	"sort"
 	"sync"
 	"time"
@@ -14,7 +15,10 @@ type DeviceInfo struct {
 	Arch         string
 	AgentVersion string
 	Capabilities proto.Capabilities
-	Connected    bool
+	// Update is the last auto-update status the Agent reported; nil when it
+	// never reported one (an Agent that predates the feature).
+	Update    *proto.UpdateStatus
+	Connected bool
 	// LastSeenAt is the last connect or disconnect time.
 	LastSeenAt time.Time
 }
@@ -22,12 +26,13 @@ type DeviceInfo struct {
 // KnownDevice is what the Gateway remembers about a device after it has
 // connected. It never holds the device secret.
 type KnownDevice struct {
-	DeviceID     string             `json:"device_id"`
-	OS           string             `json:"os"`
-	Arch         string             `json:"arch"`
-	AgentVersion string             `json:"agent_version"`
-	Capabilities proto.Capabilities `json:"capabilities"`
-	LastSeenAt   time.Time          `json:"last_seen_at"`
+	DeviceID     string              `json:"device_id"`
+	OS           string              `json:"os"`
+	Arch         string              `json:"arch"`
+	AgentVersion string              `json:"agent_version"`
+	Capabilities proto.Capabilities  `json:"capabilities"`
+	Update       *proto.UpdateStatus `json:"update,omitempty"`
+	LastSeenAt   time.Time           `json:"last_seen_at"`
 }
 
 // Registry tracks online Agents and remembers every device that has
@@ -52,13 +57,32 @@ func (r *Registry) Register(c *AgentConn) {
 	r.conns[c.deviceID] = c
 	r.known[c.deviceID] = &KnownDevice{
 		DeviceID: c.deviceID, OS: c.os, Arch: c.arch, AgentVersion: c.agentVersion,
-		Capabilities: c.capabilities, LastSeenAt: r.now(),
+		Capabilities: c.capabilities, Update: c.update, LastSeenAt: r.now(),
 	}
 	save := r.snapshotLocked()
 	r.mu.Unlock()
 	if existed {
 		old.Close()
 	}
+	save()
+}
+
+// SetUpdateStatus records an auto-update status pushed by c. It is ignored
+// unless c is still the connection registered for its device, so a status
+// from a superseded connection cannot overwrite the new one's.
+func (r *Registry) SetUpdateStatus(c *AgentConn, st proto.UpdateStatus) {
+	clean := st.Sanitized()
+	if clean.State != st.State {
+		log.Printf("gateway: device %q reported unrecognized update state %q", c.deviceID, st.State)
+	}
+	r.mu.Lock()
+	if r.conns[c.deviceID] != c {
+		r.mu.Unlock()
+		return
+	}
+	r.known[c.deviceID].Update = &clean
+	save := r.snapshotLocked()
+	r.mu.Unlock()
 	save()
 }
 
@@ -117,10 +141,15 @@ func (r *Registry) List() []DeviceInfo {
 	out := make([]DeviceInfo, 0, len(r.known))
 	for id, k := range r.known {
 		_, connected := r.conns[id]
-		out = append(out, DeviceInfo{
+		info := DeviceInfo{
 			DeviceID: id, OS: k.OS, Arch: k.Arch, AgentVersion: k.AgentVersion,
 			Capabilities: k.Capabilities, Connected: connected, LastSeenAt: k.LastSeenAt,
-		})
+		}
+		if k.Update != nil {
+			u := *k.Update
+			info.Update = &u
+		}
+		out = append(out, info)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].DeviceID < out[j].DeviceID })
 	return out

@@ -37,14 +37,28 @@ type Options struct {
 	// ReleasesAPIURL overrides the GitHub Releases endpoint. Defaults to
 	// the real API; tests point it at an httptest.Server.
 	ReleasesAPIURL string
+	// DisabledReason explains Enabled=false to the operator (it appears in
+	// the update.check error). Defaults to the AUTO_UPDATE_ENABLED setting.
+	DisabledReason string
 }
 
 // Start launches the self-update check loop in the background, checking
 // once immediately and then every Interval until ctx is done. It returns
-// immediately; the loop (if any) runs in its own goroutine.
-func Start(ctx context.Context, opts Options) {
-	if !opts.Enabled || opts.CurrentVersion == version.DevVersion {
-		return
+// immediately; the loop (if any) runs in its own goroutine. The returned
+// Controller is never nil: when auto-update is off it reports state
+// disabled, starts no loop and makes no request.
+func Start(ctx context.Context, opts Options) *Controller {
+	if !opts.Enabled {
+		reason := opts.DisabledReason
+		if reason == "" {
+			reason = "AUTO_UPDATE_ENABLED is false"
+		}
+		log.Printf("selfupdate: disabled (%s)", reason)
+		return newDisabledController(reason)
+	}
+	if opts.CurrentVersion == version.DevVersion {
+		log.Print("selfupdate: disabled (development build)")
+		return newDisabledController("development build")
 	}
 	client := opts.HTTPClient
 	if client == nil {
@@ -60,38 +74,29 @@ func Start(ctx context.Context, opts Options) {
 		interval = defaultInterval
 	}
 
-	go func() {
-		runCheck := func() {
-			if err := checkOnce(ctx, client, apiURL, opts.CurrentVersion); err != nil {
-				log.Printf("selfupdate: check failed: %v", err)
-			}
-		}
-		runCheck()
-
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				runCheck()
-			}
-		}
-	}()
+	c := newController(time.Now)
+	c.busy = true // the initial check below counts as running
+	go c.run(ctx, client, apiURL, opts.CurrentVersion, interval)
+	return c
 }
 
 // checkOnce fetches the latest release and applies it if it differs
 // from currentVersion. Any failure (network, verification, or apply) is
-// returned to the caller to log — never fatal, always deferred to the
-// next scheduled check.
-func checkOnce(ctx context.Context, client *http.Client, apiURL, currentVersion string) error {
+// returned to the caller to record — never fatal, always deferred to the
+// next scheduled check. latest is the release version, empty when the
+// lookup itself failed. onUpdateFound, when non-nil, is called with latest
+// before the download starts.
+func checkOnce(ctx context.Context, client *http.Client, apiURL, currentVersion string, onUpdateFound func(latest string)) (latest string, err error) {
 	rel, err := fetchLatestRelease(ctx, client, apiURL)
 	if err != nil {
-		return err
+		return "", err
 	}
+	latest = normalizeVersion(rel.TagName)
 	if !updateNeeded(currentVersion, rel.TagName) {
-		return nil
+		return latest, nil
 	}
-	return applyUpdate(ctx, client, rel)
+	if onUpdateFound != nil {
+		onUpdateFound(latest)
+	}
+	return latest, applyUpdate(ctx, client, rel)
 }

@@ -58,8 +58,13 @@ func TestCheckOnce_AppliesUpdate(t *testing.T) {
 	}
 	defer func() { execSelf = origExec }()
 
-	if err := checkOnce(context.Background(), srv.Client(), srv.URL+"/latest", "1.0.0"); err != nil {
+	var foundVersion string
+	latest, err := checkOnce(context.Background(), srv.Client(), srv.URL+"/latest", "1.0.0", func(v string) { foundVersion = v })
+	if err != nil {
 		t.Fatalf("checkOnce: %v", err)
+	}
+	if latest != "9.9.9" || foundVersion != "9.9.9" {
+		t.Errorf("checkOnce latest = %q, onUpdateFound = %q, want both 9.9.9", latest, foundVersion)
 	}
 
 	if !execCalled {
@@ -85,8 +90,12 @@ func TestCheckOnce_NoUpdateNeeded(t *testing.T) {
 	execSelf = func(argv0 string, argv, envv []string) error { execCalled = true; return nil }
 	defer func() { execSelf = origExec }()
 
-	if err := checkOnce(context.Background(), srv.Client(), srv.URL, "1.0.0"); err != nil {
+	latest, err := checkOnce(context.Background(), srv.Client(), srv.URL, "1.0.0", func(string) { t.Error("onUpdateFound called although no update was needed") })
+	if err != nil {
 		t.Fatalf("checkOnce: %v", err)
+	}
+	if latest != "1.0.0" {
+		t.Errorf("checkOnce latest = %q, want 1.0.0", latest)
 	}
 	if execCalled {
 		t.Error("checkOnce: execSelf was called even though no update was needed")

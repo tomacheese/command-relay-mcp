@@ -28,6 +28,8 @@ type Connection struct {
 	cfg          Config
 	dispatcher   *Dispatcher
 	capabilities proto.Capabilities
+	// updates is optional: without it the Agent reports no update status.
+	updates UpdateSource
 	// wg tracks every in-flight per-request handler goroutine across
 	// reconnects. It is owned by Connection, not scoped to a single
 	// runOnce call, so a slow handler left over from a dead connection
@@ -38,6 +40,13 @@ type Connection struct {
 
 func NewConnection(cfg Config, d *Dispatcher, caps proto.Capabilities) *Connection {
 	return &Connection{cfg: cfg, dispatcher: d, capabilities: caps}
+}
+
+// WithUpdateSource makes the Connection report src's auto-update status in
+// every hello and push it to the Gateway after each change. Call it before Run.
+func (c *Connection) WithUpdateSource(src UpdateSource) *Connection {
+	c.updates = src
+	return c
 }
 
 // Run connects, handshakes, serves requests until the connection drops,
@@ -83,6 +92,10 @@ func (c *Connection) runOnce(ctx context.Context) error {
 		AgentVersion: c.cfg.AgentVersion, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		Capabilities: c.capabilities,
 	}
+	if c.updates != nil {
+		status := c.updates.Status()
+		hello.Update = &status
+	}
 	helloData, err := json.Marshal(hello)
 	if err != nil {
 		return err
@@ -96,16 +109,34 @@ func (c *Connection) runOnce(ctx context.Context) error {
 	defer cancelPing()
 	go c.pingLoop(pingCtx, ws)
 
+	// writeMu only serializes the write side; coder/websocket's
+	// Conn.Read/Write are each independently safe for one concurrent
+	// caller, but concurrent writers must serialize themselves.
+	var writeMu sync.Mutex
+
+	// Changes is shared by all connections, so this goroutine must exit
+	// before runOnce returns or it could swallow the next connection's
+	// signal. A swallowed change still reaches the Gateway in the next hello.
+	if c.updates != nil {
+		updatesCtx, cancelUpdates := context.WithCancel(ctx)
+		var updatesDone sync.WaitGroup
+		updatesDone.Add(1)
+		go func() {
+			defer updatesDone.Done()
+			c.pushUpdates(updatesCtx, ws, &writeMu)
+		}()
+		defer func() {
+			cancelUpdates()
+			updatesDone.Wait()
+		}()
+	}
+
 	// Multiple RPCs are multiplexed on this one connection, so a slow
 	// handler (e.g. command.exec/command.read/process.wait blocking for
 	// up to their own timeout) must never stall dispatch of other
 	// in-flight requests — each request runs in its own goroutine,
 	// tracked by c.wg rather than a WaitGroup scoped to this call (see
-	// the Connection.wg field doc). writeMu only serializes the write
-	// side; coder/websocket's Conn.Read/Write are each independently
-	// safe for one concurrent caller, but concurrent writers must
-	// serialize themselves.
-	var writeMu sync.Mutex
+	// the Connection.wg field doc).
 	for {
 		_, data, err := ws.Read(ctx)
 		if err != nil {
@@ -139,6 +170,33 @@ func (c *Connection) runOnce(ctx context.Context) error {
 				ws.CloseNow()
 			}
 		}(req)
+	}
+}
+
+// pushUpdates sends an update_status frame with the current status after
+// every change signal, until ctx is done. A failed write closes the
+// connection so Run reconnects and the next hello reports the status.
+func (c *Connection) pushUpdates(ctx context.Context, ws *websocket.Conn, writeMu *sync.Mutex) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.updates.Changes():
+			data, err := json.Marshal(proto.UpdateStatusMessage{Type: proto.TypeUpdateStatus, Update: c.updates.Status()})
+			if err != nil {
+				log.Printf("agent: failed to marshal update status: %v", err)
+				continue
+			}
+			writeMu.Lock()
+			err = ws.Write(ctx, websocket.MessageText, data)
+			writeMu.Unlock()
+			if err != nil {
+				if ctx.Err() == nil {
+					ws.CloseNow()
+				}
+				return
+			}
+		}
 	}
 }
 

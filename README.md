@@ -114,11 +114,12 @@ See the [Releases](../../releases) page for versioned tags.
 
 #### Known devices
 
-`devices_list` returns every device the Gateway has seen, not only the connected ones. Each entry has `device_id`, `os`, `arch`, `connected`, `agent_version` and `capabilities`; a device that is offline also has `last_seen_at` (RFC 3339, UTC), the time it last connected or disconnected.
+`devices_list` returns every device the Gateway has seen, not only the connected ones. Each entry has `device_id`, `os`, `arch`, `connected`, `agent_version`, `capabilities` and `update`; a device that is offline also has `last_seen_at` (RFC 3339, UTC), the time it last connected or disconnected.
 
 - `capabilities.sandbox` is `{"supported": true}` when `command_read` works on that device, or `{"supported": false, "reason": "..."}` when it does not and the Agent knows why.
 - `capabilities.docker` and `capabilities.tmux` report whether the binary is on the Agent's `PATH`. They are omitted when the Agent does not report them (older Agents), so an omitted value means unknown, not unavailable.
-- For an offline device, `capabilities` and `agent_version` come from its last connection and may be stale.
+- `update` is the Agent's auto-update status (see [Auto-update status](#auto-update-status)); it is always present.
+- For an offline device, `capabilities`, `agent_version` and `update` come from its last report and may be stale.
 
 By default the list of known devices lives in memory, so a Gateway restart forgets offline devices. Set `DEVICE_REGISTRY_PATH` to a file path to keep it across restarts; in Docker, mount a volume for that path:
 
@@ -131,6 +132,16 @@ docker run -p 8080:8080 -p 8081:8081 \
 ```
 
 The file holds device metadata only, never `AGENT_SHARED_SECRET` or any device secret. The Gateway refuses to start if the file exists but cannot be parsed, or if its directory is not writable. Because `/mcp` has no authentication, anyone who can reach it can also see offline devices and Agent versions.
+
+#### Auto-update status
+
+Each `devices_list` entry has an `update` object, so you can tell whether an Agent is waiting for its next check or stuck on a failed update without reading logs on the device. The Agent reports it when it connects and again after every state change.
+
+- `update.state` is one of `up_to_date`, `pending` (a newer release was found and the download and install have started), `failed`, `disabled` (`AUTO_UPDATE_ENABLED=false`, a development build, or a Windows Agent that is not running as a service), or `unknown` (an Agent that predates this field, or one that has not finished its first check yet).
+- `update.latest_version` is the newest release version the Agent has seen, `update.last_checked_at` is the time its last check finished (RFC 3339, UTC), and `update.last_error` is the error text of the last failed check or install, present only when `state` is `failed`. The error text can contain local file paths. Both free-text fields are cut to 512 bytes.
+- After a successful update on Linux the Agent restarts, so the device briefly reports `unknown` and then `up_to_date`. On Windows, a rolled-back update shows up as `failed` after the service restarts on the old binary.
+
+`device_update_check` takes a `device_id` and asks that Agent to run its update check now instead of waiting for `AUTO_UPDATE_INTERVAL`. It returns `{"started": true}` when a check was queued, or `{"started": false}` when one is already running or queued. The outcome is not returned: watch `devices_list` for `pending` and then `up_to_date` or `failed`. The check is the Agent's normal one, so a newer release is verified against its checksum and installed exactly as in the periodic path, and a successful install restarts the Agent. On an Agent with auto-update disabled it fails with `unsupported: auto-update is disabled: <reason>`; on an Agent that predates the tool it fails with `invalid_request: unknown method: update.check`. The tool is not read-only, so `batch_call` accepts it only as a single call per device, not as a fan-out.
 
 ### Agent
 
@@ -149,7 +160,7 @@ loginctl enable-linger "$USER"              # keep it running after logout
 systemctl --user enable --now command-relay-agent
 ```
 
-Auto-update is enabled by default (set `AUTO_UPDATE_ENABLED=false` to disable it). When it runs, the Agent replaces its own running binary file with the new one. If the binary lives in a root-owned path that the unprivileged user cannot write to, such as the `sudo cp ... /usr/local/bin/` above, the replacement fails, is only logged, and auto-update does not work. To use auto-update, place the binary somewhere the user running the Agent can write (for example `~/.local/bin/command-relay-agent`) and override `ExecStart` to that path with `systemctl --user edit`.
+Auto-update is enabled by default (set `AUTO_UPDATE_ENABLED=false` to disable it). When it runs, the Agent replaces its own running binary file with the new one. If the binary lives in a root-owned path that the unprivileged user cannot write to, such as the `sudo cp ... /usr/local/bin/` above, the replacement fails, is only logged, and auto-update does not work. To use auto-update, place the binary somewhere the user running the Agent can write (for example `~/.local/bin/command-relay-agent`) and override `ExecStart` to that path with `systemctl --user edit`. A failed replacement is visible from the Gateway as `update.state: "failed"` with the error in `update.last_error` (see [Auto-update status](#auto-update-status)).
 
 #### Windows
 

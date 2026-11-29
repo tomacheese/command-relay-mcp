@@ -48,6 +48,7 @@ func NewWSServer(reg *Registry, verify DeviceVerifier) http.Handler {
 		ws.SetReadLimit(proto.MaxRPCMessageBytes)
 
 		conn := newAgentConn(ws, hello)
+		conn.onUpdate = func(st proto.UpdateStatus) { reg.SetUpdateStatus(conn, st) }
 		reg.Register(conn)
 		defer reg.Unregister(conn)
 		log.Printf("gateway: agent %s connected (os=%s arch=%s)", hello.DeviceID, hello.OS, hello.Arch)

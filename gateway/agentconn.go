@@ -30,6 +30,11 @@ type AgentConn struct {
 	os, arch     string
 	agentVersion string
 	capabilities proto.Capabilities
+	// update is the status from the hello (sanitized); nil for an Agent
+	// that predates update reporting.
+	update *proto.UpdateStatus
+	// onUpdate receives every later update_status frame; nil ignores them.
+	onUpdate func(proto.UpdateStatus)
 
 	ws      *websocket.Conn
 	writeMu sync.Mutex // coder/websocket requires concurrent writers to serialize themselves
@@ -40,10 +45,15 @@ type AgentConn struct {
 }
 
 func newAgentConn(ws *websocket.Conn, hello proto.Hello) *AgentConn {
-	return &AgentConn{
+	c := &AgentConn{
 		deviceID: hello.DeviceID, os: hello.OS, arch: hello.Arch, agentVersion: hello.AgentVersion, capabilities: hello.Capabilities,
 		ws: ws, pending: make(map[string]chan *proto.Response), closed: make(chan struct{}),
 	}
+	if hello.Update != nil {
+		clean := hello.Update.Sanitized()
+		c.update = &clean
+	}
+	return c
 }
 
 func (c *AgentConn) DeviceID() string { return c.deviceID }
@@ -122,12 +132,27 @@ func (c *AgentConn) readLoop(ctx context.Context) error {
 			log.Printf("gateway: malformed RPC response from device %q: %v", c.deviceID, err)
 			continue
 		}
+		if resp.Type == proto.TypeUpdateStatus {
+			c.handleUpdateStatus(data)
+			continue
+		}
 		c.mu.Lock()
 		ch, ok := c.pending[resp.RequestID]
 		c.mu.Unlock()
 		if ok {
 			ch <- &resp
 		}
+	}
+}
+
+func (c *AgentConn) handleUpdateStatus(data []byte) {
+	var msg proto.UpdateStatusMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		log.Printf("gateway: malformed update_status from device %q: %v", c.deviceID, err)
+		return
+	}
+	if c.onUpdate != nil {
+		c.onUpdate(msg.Update)
 	}
 }
 
