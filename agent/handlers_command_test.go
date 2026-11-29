@@ -339,4 +339,7 @@ func TestCommandExec_FlagsHeadLossFromSmallBuffer(t *testing.T) {
 	if !res.StderrTruncated {
 		t.Fatal("StderrTruncated = false, want true since the buffer dropped the head of stderr")
 	}
+	if res.StdoutDroppedBytes != 3072-bufBytes || res.StderrDroppedBytes != 3072-bufBytes {
+		t.Fatalf("dropped bytes = %d, %d, want %d each", res.StdoutDroppedBytes, res.StderrDroppedBytes, 3072-bufBytes)
+	}
 }

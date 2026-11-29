@@ -4,8 +4,8 @@ import "sync"
 
 // RingBuffer is a bounded, append-only byte stream with a monotonically
 // increasing logical offset. Once capacity is exceeded, the oldest
-// bytes are dropped; ReadFrom reports truncatedBefore when the caller's
-// requested offset has already been dropped.
+// bytes are dropped; ReadFrom reports how many bytes between the caller's
+// requested offset and the oldest retained byte were already dropped.
 type RingBuffer struct {
 	mu    sync.Mutex
 	buf   []byte // logical bytes currently retained, oldest first
@@ -35,17 +35,17 @@ func (r *RingBuffer) Len() int64 {
 	return r.start + int64(len(r.buf))
 }
 
-func (r *RingBuffer) ReadFrom(offset int64, maxBytes int) (data []byte, nextOffset int64, truncatedBefore bool) {
+func (r *RingBuffer) ReadFrom(offset int64, maxBytes int) (data []byte, nextOffset int64, droppedBytes int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if offset < r.start {
-		truncatedBefore = true
+		droppedBytes = r.start - offset
 		offset = r.start
 	}
 	relStart := offset - r.start
 	if relStart >= int64(len(r.buf)) {
-		return nil, offset, truncatedBefore
+		return nil, offset, droppedBytes
 	}
 	end := int64(len(r.buf))
 	if maxBytes > 0 && relStart+int64(maxBytes) < end {
@@ -53,5 +53,5 @@ func (r *RingBuffer) ReadFrom(offset int64, maxBytes int) (data []byte, nextOffs
 	}
 	out := make([]byte, end-relStart)
 	copy(out, r.buf[relStart:end])
-	return out, r.start + end, truncatedBefore
+	return out, r.start + end, droppedBytes
 }

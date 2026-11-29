@@ -100,6 +100,9 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 		t.Fatalf("OpenHistoryStore: %v", err)
 	}
 	t.Cleanup(func() { hist.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	hist.StartGC(ctx, 24*time.Hour, time.Hour)
 
 	mgr := agent.NewManager(backend.NewDefaultBackend(testShell), 4<<20, 4<<20, time.Hour)
 
@@ -108,7 +111,7 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 
 	cmdHandlers := agent.NewCommandHandlers(mgr, sandboxMgr, hist, deviceID, 30_000)
 	procHandlers := agent.NewProcessHandlers(mgr, sandboxMgr, hist, deviceID)
-	execHandlers := agent.NewExecutionHandlers(hist)
+	execHandlers := agent.NewExecutionHandlers(mgr, sandboxMgr, hist)
 	fileHandlers := agent.NewFileHandlers()
 
 	d := agent.NewDispatcher()
@@ -134,8 +137,6 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	agentCfg := agent.Config{DeviceID: deviceID, DeviceSecret: deviceSecret, GatewayURL: gatewayURL}
 	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true}
 	conn := agent.NewConnection(agentCfg, d, caps)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	go conn.Run(ctx)
 }
 

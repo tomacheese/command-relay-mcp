@@ -60,7 +60,8 @@ CREATE INDEX IF NOT EXISTS idx_executions_client_context_id ON executions(client
 `
 
 type HistoryStore struct {
-	db *sql.DB
+	db        *sql.DB
+	retention time.Duration // set by StartGC; zero until then
 }
 
 // historyTimeLayout formats timestamps with a fixed-width, always-present
@@ -89,6 +90,9 @@ func OpenHistoryStore(path string) (*HistoryStore, error) {
 	}
 	return &HistoryStore{db: db}, nil
 }
+
+// Retention is the retention passed to StartGC, or zero if StartGC has not run.
+func (s *HistoryStore) Retention() time.Duration { return s.retention }
 
 func (s *HistoryStore) Close() error { return s.db.Close() }
 
@@ -216,6 +220,7 @@ func (s *HistoryStore) PurgeOlderThan(cutoff time.Time) error {
 // StartGC periodically purges executions older than retention. Call
 // once per Agent process.
 func (s *HistoryStore) StartGC(ctx context.Context, retention, interval time.Duration) {
+	s.retention = retention
 	go func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()

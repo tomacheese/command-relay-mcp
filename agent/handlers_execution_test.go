@@ -28,7 +28,7 @@ func TestExecutionHandlers_ListAndGet(t *testing.T) {
 		t.Fatalf("RecordEnd: %v", err)
 	}
 
-	h := NewExecutionHandlers(hist)
+	h := NewExecutionHandlers(NewManager(nil, 1024, 1024, time.Hour), nil, hist)
 
 	listParams, _ := json.Marshal(ExecutionListParams{Limit: 10})
 	listResultAny, rpcErr := h.List(context.Background(), listParams)
@@ -58,7 +58,7 @@ func TestExecutionHandlers_GetUnknownIsInvalidRequest(t *testing.T) {
 	}
 	t.Cleanup(func() { hist.Close() })
 
-	h := NewExecutionHandlers(hist)
+	h := NewExecutionHandlers(NewManager(nil, 1024, 1024, time.Hour), nil, hist)
 	getParams, _ := json.Marshal(ExecutionGetParams{ExecutionID: "does-not-exist"})
 	_, rpcErr := h.Get(context.Background(), getParams)
 	if rpcErr == nil {
@@ -75,7 +75,7 @@ func TestExecutionHandlers_ListAndGetLogSQLiteFailure(t *testing.T) {
 	}
 	hist.Close() // force every subsequent query to fail
 
-	h := NewExecutionHandlers(hist)
+	h := NewExecutionHandlers(NewManager(nil, 1024, 1024, time.Hour), nil, hist)
 
 	var logBuf bytes.Buffer
 	log.SetOutput(&logBuf)

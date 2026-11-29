@@ -129,18 +129,42 @@ type CommandExecToolParams struct {
 	// (see NewMCPHTTPHandlerNoAuth) manages no session to derive it from,
 	// so only the client knows which calls belong together.
 	ClientContextID string `json:"client_context_id,omitempty"`
+	Async           bool   `json:"async,omitempty"`
 }
 
-func (p CommandExecToolParams) toAgentParams(req *mcp.CallToolRequest) agent.CommandExecParams {
-	out := agent.CommandExecParams{Command: p.Command, Cwd: p.Cwd, Env: p.Env, TimeoutMs: p.TimeoutMs, ClientContextID: p.ClientContextID}
+// CommandReadToolParams is command_read's input. It is a separate type
+// from CommandExecToolParams so the tool's schema does not advertise async,
+// which command_read rejects.
+type CommandReadToolParams struct {
+	DeviceID        string            `json:"device_id"`
+	Command         string            `json:"command"`
+	Cwd             string            `json:"cwd,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	TimeoutMs       int               `json:"timeout_ms,omitempty"`
+	ClientContextID string            `json:"client_context_id,omitempty"`
+}
+
+func withClientSubject(req *mcp.CallToolRequest, out agent.CommandExecParams) agent.CommandExecParams {
 	if req.Extra != nil && req.Extra.TokenInfo != nil {
 		out.ClientSubject = req.Extra.TokenInfo.UserID
 	}
 	return out
 }
 
+func (p CommandExecToolParams) toAgentParams(req *mcp.CallToolRequest) agent.CommandExecParams {
+	return withClientSubject(req, agent.CommandExecParams{Command: p.Command, Cwd: p.Cwd, Env: p.Env, TimeoutMs: p.TimeoutMs, ClientContextID: p.ClientContextID, Async: p.Async})
+}
+
+func (p CommandReadToolParams) toAgentParams(req *mcp.CallToolRequest) agent.CommandExecParams {
+	return withClientSubject(req, agent.CommandExecParams{Command: p.Command, Cwd: p.Cwd, Env: p.Env, TimeoutMs: p.TimeoutMs, ClientContextID: p.ClientContextID})
+}
+
 func registerCommandTools(server *mcp.Server, reg *Registry) {
-	mcp.AddTool(server, &mcp.Tool{Name: "command_exec", Description: "Run a shell command with normal Agent privileges. Can change host state."},
+	mcp.AddTool(server, &mcp.Tool{Name: "command_exec", Description: "Run a shell command with normal Agent privileges. Can change host state. " +
+		"By default the call waits up to timeout_ms for the command to finish. " +
+		"With async:true it returns immediately with process_id and execution_id (timeout_ms is ignored): " +
+		"poll execution_get with include_output:true, passing back next_stdout_offset/next_stderr_offset, " +
+		"until process.state is \"exited\" and process.has_more_output is false."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in CommandExecToolParams) (*mcp.CallToolResult, agent.CommandExecResult, error) {
 			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodCommandExec, in.toAgentParams(req))
 			if err != nil {
@@ -154,7 +178,7 @@ func registerCommandTools(server *mcp.Server, reg *Registry) {
 		})
 
 	mcp.AddTool(server, &mcp.Tool{Name: "command_read", Description: "Run a shell command inside a read-only sandbox. Returns unsupported if the target device's Agent has no working sandbox backend.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
-		func(ctx context.Context, req *mcp.CallToolRequest, in CommandExecToolParams) (*mcp.CallToolResult, agent.CommandExecResult, error) {
+		func(ctx context.Context, req *mcp.CallToolRequest, in CommandReadToolParams) (*mcp.CallToolResult, agent.CommandExecResult, error) {
 			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodCommandRead, in.toAgentParams(req))
 			if err != nil {
 				return nil, agent.CommandExecResult{}, err
@@ -297,6 +321,12 @@ type ExecutionListToolParams struct {
 type ExecutionGetToolParams struct {
 	DeviceID    string `json:"device_id"`
 	ExecutionID string `json:"execution_id"`
+	// The remaining fields follow process_read's offset model and apply only
+	// when IncludeOutput is true.
+	IncludeOutput bool  `json:"include_output,omitempty"`
+	StdoutOffset  int64 `json:"stdout_offset,omitempty"`
+	StderrOffset  int64 `json:"stderr_offset,omitempty"`
+	MaxBytes      int   `json:"max_bytes,omitempty"`
 }
 
 func registerExecutionTools(server *mcp.Server, reg *Registry) {
@@ -313,9 +343,17 @@ func registerExecutionTools(server *mcp.Server, reg *Registry) {
 			return nil, out, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "execution_get", Description: "Get one recorded execution by execution_id.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+	mcp.AddTool(server, &mcp.Tool{Name: "execution_get", Description: "Get one recorded execution by execution_id. " +
+		"With include_output:true the result also carries a process block with the live state (running, exited, or unavailable once the Agent no longer holds the process) " +
+		"and stdout/stderr read from stdout_offset/stderr_offset (default 0), at most max_bytes each. " +
+		"Pass next_stdout_offset/next_stderr_offset back to continue without re-reading bytes; stdout_dropped_bytes/stderr_dropped_bytes count bytes already evicted from the Agent's buffer. " +
+		"The command is finished and fully read when process.state is \"exited\" and process.has_more_output is false. " +
+		"output_retention_seconds is how long after exit the output stays readable and history_retention_seconds is how long the history row is kept.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in ExecutionGetToolParams) (*mcp.CallToolResult, agent.ExecutionGetResult, error) {
-			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodExecutionGet, agent.ExecutionGetParams{ExecutionID: in.ExecutionID})
+			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodExecutionGet, agent.ExecutionGetParams{
+				ExecutionID: in.ExecutionID, IncludeOutput: in.IncludeOutput,
+				StdoutOffset: in.StdoutOffset, StderrOffset: in.StderrOffset, MaxBytes: in.MaxBytes,
+			})
 			if err != nil {
 				return nil, agent.ExecutionGetResult{}, err
 			}
