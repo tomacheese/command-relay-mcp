@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -347,6 +348,9 @@ func journalRunner(t *testing.T, result ReadQueryResult, got *readQueryCommand) 
 
 func queryJournal(t *testing.T, in ReadQueryParams, runner readQueryCommandRunner) (ReadQueryResult, *proto.RPCError) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("journal_query reads the Event Log on Windows, not journalctl")
+	}
 	raw, _ := json.Marshal(in)
 	value, rpcErr := (&ReadQueryHandlers{runCommand: runner}).Query(context.Background(), raw)
 	if rpcErr != nil {
