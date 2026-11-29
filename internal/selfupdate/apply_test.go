@@ -2,13 +2,12 @@ package selfupdate
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -41,7 +40,7 @@ func TestExtractBinary(t *testing.T) {
 		"README.md":           []byte("ignore me"),
 	})
 
-	data, err := extractBinary(archive, "command-relay-agent")
+	data, err := extractBinary(archive, "command-relay-agent_Linux_x86_64.tar.gz", "command-relay-agent")
 	if err != nil {
 		t.Fatalf("extractBinary: %v", err)
 	}
@@ -52,45 +51,63 @@ func TestExtractBinary(t *testing.T) {
 
 func TestExtractBinary_NotFound(t *testing.T) {
 	archive := buildTarGz(t, map[string][]byte{"README.md": []byte("x")})
-	if _, err := extractBinary(archive, "command-relay-agent"); err == nil {
+	if _, err := extractBinary(archive, "command-relay-agent_Linux_x86_64.tar.gz", "command-relay-agent"); err == nil {
 		t.Error("extractBinary: want error when binary missing from archive, got nil")
 	}
 }
 
-func TestReplaceBinary(t *testing.T) {
-	dir := t.TempDir()
-	dest := filepath.Join(dir, "command-relay-agent")
-	if err := os.WriteFile(dest, []byte("old contents"), 0o755); err != nil {
-		t.Fatalf("seed file: %v", err)
+func buildZip(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip Create: %v", err)
+		}
+		if _, err := w.Write(content); err != nil {
+			t.Fatalf("zip Write: %v", err)
+		}
 	}
-
-	if err := replaceBinary(dest, []byte("new contents")); err != nil {
-		t.Fatalf("replaceBinary: %v", err)
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip Close: %v", err)
 	}
+	return buf.Bytes()
+}
 
-	got, err := os.ReadFile(dest)
+func TestExtractBinary_Zip(t *testing.T) {
+	archive := buildZip(t, map[string][]byte{
+		"command-relay-agent.exe": []byte("windows binary contents"),
+		"README.md":               []byte("ignore me"),
+	})
+
+	data, err := extractBinary(archive, "command-relay-agent_Windows_x86_64.zip", "command-relay-agent.exe")
 	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
+		t.Fatalf("extractBinary: %v", err)
 	}
-	if string(got) != "new contents" {
-		t.Errorf("dest contents = %q, want %q", got, "new contents")
+	if string(data) != "windows binary contents" {
+		t.Errorf("extractBinary data = %q", data)
 	}
+}
 
-	info, err := os.Stat(dest)
-	if err != nil {
-		t.Fatalf("Stat: %v", err)
+func TestExtractBinary_ZipNotFound(t *testing.T) {
+	archive := buildZip(t, map[string][]byte{"README.md": []byte("x")})
+	_, err := extractBinary(archive, "command-relay-agent_Windows_x86_64.zip", "command-relay-agent.exe")
+	if want := `selfupdate: "command-relay-agent.exe" not found in archive`; err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
-	if info.Mode().Perm()&0o111 == 0 {
-		t.Errorf("dest mode = %v, want executable", info.Mode())
-	}
+}
 
-	// No leftover temp file in the same directory.
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
+func TestExtractBinary_ZipRejectsCorruptArchive(t *testing.T) {
+	if _, err := extractBinary([]byte("not a zip"), "x.zip", "command-relay-agent.exe"); err == nil {
+		t.Fatal("expected an error for corrupt zip data")
 	}
-	if len(entries) != 1 {
-		t.Errorf("dir entries = %v, want exactly the replaced binary", entries)
+}
+
+func TestExtractBinary_RejectsUnknownFormat(t *testing.T) {
+	_, err := extractBinary(nil, "command-relay-agent.7z", "command-relay-agent")
+	if want := `selfupdate: unsupported archive format "command-relay-agent.7z"`; err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 }
 

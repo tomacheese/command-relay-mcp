@@ -34,28 +34,42 @@ func TestUpdateNeeded(t *testing.T) {
 
 func TestArchiveAssetName(t *testing.T) {
 	cases := []struct {
+		goos    string
 		goarch  string
 		want    string
 		wantErr bool
 	}{
-		{"amd64", "command-relay-agent_Linux_x86_64.tar.gz", false},
-		{"arm64", "command-relay-agent_Linux_arm64.tar.gz", false},
-		{"386", "", true},
+		{"linux", "amd64", "command-relay-agent_Linux_x86_64.tar.gz", false},
+		{"linux", "arm64", "command-relay-agent_Linux_arm64.tar.gz", false},
+		{"windows", "amd64", "command-relay-agent_Windows_x86_64.zip", false},
+		{"linux", "386", "", true},
+		{"windows", "arm64", "", true},
+		{"darwin", "arm64", "", true},
 	}
 	for _, c := range cases {
-		got, err := archiveAssetName(c.goarch)
+		got, err := archiveAssetName(c.goos, c.goarch)
 		if c.wantErr {
-			if err == nil {
-				t.Errorf("archiveAssetName(%q): want error, got nil", c.goarch)
+			want := "selfupdate: unsupported platform " + c.goos + "/" + c.goarch
+			if err == nil || err.Error() != want {
+				t.Errorf("archiveAssetName(%q, %q): error = %v, want %q", c.goos, c.goarch, err, want)
 			}
 			continue
 		}
 		if err != nil {
-			t.Errorf("archiveAssetName(%q): unexpected error: %v", c.goarch, err)
+			t.Errorf("archiveAssetName(%q, %q): unexpected error: %v", c.goos, c.goarch, err)
 		}
 		if got != c.want {
-			t.Errorf("archiveAssetName(%q) = %q, want %q", c.goarch, got, c.want)
+			t.Errorf("archiveAssetName(%q, %q) = %q, want %q", c.goos, c.goarch, got, c.want)
 		}
+	}
+}
+
+func TestBinaryFileName(t *testing.T) {
+	if got := binaryFileName("linux"); got != "command-relay-agent" {
+		t.Errorf("binaryFileName(linux) = %q", got)
+	}
+	if got := binaryFileName("windows"); got != "command-relay-agent.exe" {
+		t.Errorf("binaryFileName(windows) = %q", got)
 	}
 }
 

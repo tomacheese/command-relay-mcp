@@ -91,8 +91,13 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 
 	mgr.StartGC(ctx, time.Minute)
 	hist.StartGC(ctx, cfg.HistoryRetention, time.Hour)
+	autoUpdate := cfg.AutoUpdateEnabled
+	if reason := selfUpdateBlocker(); autoUpdate && reason != "" {
+		log.Printf("agent: self-update disabled (%s)", reason)
+		autoUpdate = false
+	}
 	selfupdate.Start(ctx, selfupdate.Options{
-		Enabled:        cfg.AutoUpdateEnabled,
+		Enabled:        autoUpdate,
 		Interval:       cfg.AutoUpdateInterval,
 		CurrentVersion: cfg.AgentVersion,
 	})

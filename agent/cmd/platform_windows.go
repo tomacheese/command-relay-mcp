@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/sys/windows/svc"
 
+	"command-relay-mcp/internal/selfupdate"
 	"command-relay-mcp/internal/winsvc"
 )
 
@@ -25,6 +26,8 @@ func platformMain(args []string) bool {
 			exitWith(runInstall(args[2:]))
 		case "run":
 			return false
+		case "--apply-update":
+			os.Exit(selfupdate.RunApplyUpdate(args[2:]))
 		default:
 			if command, ok := commands[sub]; ok {
 				exitWith(command())
@@ -45,6 +48,16 @@ func platformMain(args []string) bool {
 		os.Exit(1)
 	}
 	return true
+}
+
+// selfUpdateBlocker explains why self-update cannot work in this run, or
+// returns "" when it can. Applying an update stops and restarts the Windows
+// service, so a foreground run has nothing to restart it.
+func selfUpdateBlocker() string {
+	if isService, err := svc.IsWindowsService(); err != nil || !isService {
+		return "not running as a Windows service"
+	}
+	return ""
 }
 
 func exitWith(err error) {
