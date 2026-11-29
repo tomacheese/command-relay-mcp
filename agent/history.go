@@ -211,15 +211,51 @@ func scanExecution(row scanner) (*Execution, error) {
 	return &e, nil
 }
 
-// PurgeOlderThan deletes executions that started before cutoff.
-func (s *HistoryStore) PurgeOlderThan(cutoff time.Time) error {
-	_, err := s.db.Exec(`DELETE FROM executions WHERE started_at < ?`, cutoff.UTC().Format(historyTimeLayout))
-	return err
+// PurgeOlderThan deletes executions that finished before cutoff, or that
+// started before it and never recorded an end. A row whose process
+// satisfies live is kept regardless of age; a nil live keeps nothing.
+func (s *HistoryStore) PurgeOlderThan(cutoff time.Time, live func(processID string) bool) error {
+	rows, err := s.db.Query(
+		`SELECT execution_id, process_id FROM executions WHERE COALESCE(ended_at, started_at) < ?`,
+		cutoff.UTC().Format(historyTimeLayout))
+	if err != nil {
+		return err
+	}
+	var expired []string
+	for rows.Next() {
+		var id string
+		var processID sql.NullString
+		if err := rows.Scan(&id, &processID); err != nil {
+			rows.Close()
+			return err
+		}
+		if live != nil && processID.Valid && processID.String != "" && live(processID.String) {
+			continue
+		}
+		expired = append(expired, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range expired {
+		if _, err := tx.Exec(`DELETE FROM executions WHERE execution_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
-// StartGC periodically purges executions older than retention. Call
-// once per Agent process.
-func (s *HistoryStore) StartGC(ctx context.Context, retention, interval time.Duration) {
+// StartGC periodically purges executions older than retention, measured
+// from when they finished (see PurgeOlderThan). Call once per Agent process.
+func (s *HistoryStore) StartGC(ctx context.Context, retention, interval time.Duration, live func(processID string) bool) {
 	s.retention = retention
 	go func() {
 		t := time.NewTicker(interval)
@@ -229,7 +265,7 @@ func (s *HistoryStore) StartGC(ctx context.Context, retention, interval time.Dur
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := s.PurgeOlderThan(time.Now().Add(-retention)); err != nil {
+				if err := s.PurgeOlderThan(time.Now().Add(-retention), live); err != nil {
 					log.Printf("agent: history retention purge failed: %v", err)
 				}
 			}

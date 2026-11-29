@@ -116,6 +116,13 @@ func findProcess(mgr, sandboxMgr *Manager, id string) (rec *ProcessRecord, owner
 	return nil, nil, false
 }
 
+// ProcessExists reports whether id is still tracked by either Manager,
+// whether running or exited but not yet discarded.
+func ProcessExists(mgr, sandboxMgr *Manager, id string) bool {
+	_, _, ok := findProcess(mgr, sandboxMgr, id)
+	return ok
+}
+
 func (h *ProcessHandlers) find(id string) (rec *ProcessRecord, mgr *Manager, ok bool) {
 	return findProcess(h.mgr, h.sandboxMgr, id)
 }
@@ -144,7 +151,7 @@ func (h *ProcessHandlers) Start(ctx context.Context, raw json.RawMessage) (any, 
 	// itself goes away first (e.g. a crash).
 	go func() {
 		exitCode, _ := rec.Wait(context.Background())
-		if err := h.hist.RecordEnd(execID, time.Now(), exitCode); err != nil {
+		if err := h.hist.RecordEnd(execID, endTime(rec), exitCode); err != nil {
 			log.Printf("agent: history RecordEnd failed for execution %s: %v", execID, err)
 		}
 	}()
@@ -168,9 +175,12 @@ func (h *ProcessHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 	if !ok {
 		return nil, notFound("process_id not found: " + p.ProcessID)
 	}
+	// Sampled before reading: once true the buffers are final, so a
+	// trailing partial character is delivered instead of held back.
+	exited := rec.Exited()
 	maxBytes := clampMaxBytes(p.MaxBytes)
-	stdout, nextOut, droppedOut := rec.Stdout.ReadFrom(p.StdoutOffset, maxBytes)
-	stderr, nextErr, droppedErr := rec.Stderr.ReadFrom(p.StderrOffset, maxBytes)
+	stdout, nextOut, droppedOut := rec.Stdout.ReadFromRunes(p.StdoutOffset, maxBytes, exited)
+	stderr, nextErr, droppedErr := rec.Stderr.ReadFromRunes(p.StderrOffset, maxBytes, exited)
 	return ProcessReadResult{
 		Stdout: string(stdout), Stderr: string(stderr),
 		NextStdoutOffset: nextOut, NextStderrOffset: nextErr,

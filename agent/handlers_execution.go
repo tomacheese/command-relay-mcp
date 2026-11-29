@@ -58,6 +58,12 @@ type ExecutionProcess struct {
 	StdoutDroppedBytes int64  `json:"stdout_dropped_bytes"`
 	StderrDroppedBytes int64  `json:"stderr_dropped_bytes"`
 	HasMoreOutput      bool   `json:"has_more_output"`
+	// OutputComplete is true only when the process has exited, nothing
+	// remains to read, and no byte of either stream was ever evicted from
+	// the Agent's buffer, so the output read from offset 0 is the whole
+	// output. It stays false after any eviction even if this poll's own
+	// dropped-byte counts are zero.
+	OutputComplete bool `json:"output_complete"`
 
 	OutputRetentionSeconds  int64 `json:"output_retention_seconds,omitempty"`
 	HistoryRetentionSeconds int64 `json:"history_retention_seconds,omitempty"`
@@ -114,11 +120,29 @@ func (h *ExecutionHandlers) Get(ctx context.Context, raw json.RawMessage) (any, 
 		log.Printf("agent: history Get failed for execution %s: %v", p.ExecutionID, err)
 		return nil, &proto.RPCError{Code: proto.ErrInternal, Message: err.Error()}
 	}
+	if exec.EndedAt == nil {
+		deriveEndFromProcess(exec, h.mgr, h.sandboxMgr)
+	}
 	result := ExecutionGetResult{Execution: *exec}
 	if p.IncludeOutput {
 		result.Process = h.readProcess(exec.ProcessID, p)
 	}
 	return result, nil
+}
+
+// deriveEndFromProcess fills in the end of an execution whose history row
+// has not been completed yet although its process already exited, so the
+// row is not left without an end time. The stored row is untouched.
+func deriveEndFromProcess(exec *Execution, mgr, sandboxMgr *Manager) {
+	rec, _, ok := findProcess(mgr, sandboxMgr, exec.ProcessID)
+	if !ok || !rec.Exited() {
+		return
+	}
+	finished := rec.FinishedAt()
+	exec.EndedAt = &finished
+	if exec.ExitCode == nil {
+		exec.ExitCode = rec.ExitCode()
+	}
 }
 
 func (h *ExecutionHandlers) readProcess(processID string, p ExecutionGetParams) *ExecutionProcess {
@@ -144,11 +168,13 @@ func (h *ExecutionHandlers) readProcess(processID string, p ExecutionGetParams) 
 	out.ExitCode = rec.ExitCode()
 
 	maxBytes := clampMaxBytes(p.MaxBytes)
-	stdout, nextOut, droppedOut := rec.Stdout.ReadFrom(p.StdoutOffset, maxBytes)
-	stderr, nextErr, droppedErr := rec.Stderr.ReadFrom(p.StderrOffset, maxBytes)
+	final := out.State == processStateExited
+	stdout, nextOut, droppedOut := rec.Stdout.ReadFromRunes(p.StdoutOffset, maxBytes, final)
+	stderr, nextErr, droppedErr := rec.Stderr.ReadFromRunes(p.StderrOffset, maxBytes, final)
 	out.Stdout, out.Stderr = string(stdout), string(stderr)
 	out.NextStdoutOffset, out.NextStderrOffset = nextOut, nextErr
 	out.StdoutDroppedBytes, out.StderrDroppedBytes = droppedOut, droppedErr
 	out.HasMoreOutput = nextOut < rec.Stdout.Len() || nextErr < rec.Stderr.Len()
+	out.OutputComplete = final && !out.HasMoreOutput && rec.Stdout.Dropped() == 0 && rec.Stderr.Dropped() == 0
 	return out
 }

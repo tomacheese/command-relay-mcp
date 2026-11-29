@@ -60,7 +60,13 @@ type CommandExecResult struct {
 	Async                   bool  `json:"async,omitempty"`
 	OutputRetentionSeconds  int64 `json:"output_retention_seconds,omitempty"`
 	HistoryRetentionSeconds int64 `json:"history_retention_seconds,omitempty"`
+	// HistoryError is set instead of ExecutionID when an async start could
+	// not record its history row: the process is running, but execution_get
+	// cannot resolve it, so the caller must poll process_read by ProcessID.
+	HistoryError string `json:"history_error,omitempty"`
 }
+
+const asyncHistoryErrorMessage = "history write failed; execution_id is not available, use process_read with process_id"
 
 const (
 	defaultExecTimeoutMs = 30_000
@@ -120,28 +126,35 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 	}
 
 	execID := newExecutionID()
-	if err := h.hist.RecordStart(ExecutionStart{
+	historyErr := h.hist.RecordStart(ExecutionStart{
 		ExecutionID: execID, ProcessID: rec.ID, DeviceID: h.deviceID,
 		Mode: "write", Command: p.Command, Cwd: p.Cwd, StartedAt: rec.StartedAt,
 		ClientContextID: p.ClientContextID, ClientSubject: p.ClientSubject,
-	}); err != nil {
-		log.Printf("agent: history RecordStart failed for execution %s: %v", execID, err)
+	})
+	if historyErr != nil {
+		log.Printf("agent: history RecordStart failed for execution %s: %v", execID, historyErr)
 	}
 
 	if p.Async {
-		h.recordEndEventually(execID, rec)
-		return CommandExecResult{
-			ExecutionID: execID, ProcessID: rec.ID, OSPID: rec.OSPID, Async: true,
+		res := CommandExecResult{
+			ProcessID: rec.ID, OSPID: rec.OSPID, Async: true,
 			OutputRetentionSeconds:  int64(h.mgr.FinishedTTL() / time.Second),
 			HistoryRetentionSeconds: int64(h.hist.Retention() / time.Second),
-		}, nil
+		}
+		if historyErr != nil {
+			res.HistoryError = asyncHistoryErrorMessage
+			return res, nil
+		}
+		h.recordEndEventually(execID, rec)
+		res.ExecutionID = execID
+		return res, nil
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
 	exitCode, timedOut := rec.Wait(waitCtx)
 	if !timedOut {
-		if err := h.hist.RecordEnd(execID, time.Now(), exitCode); err != nil {
+		if err := h.hist.RecordEnd(execID, endTime(rec), exitCode); err != nil {
 			log.Printf("agent: history RecordEnd failed for execution %s: %v", execID, err)
 		}
 	} else {
@@ -159,6 +172,15 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 		StdoutDroppedBytes: stdoutDropped,
 		StderrDroppedBytes: stderrDropped,
 	}, nil
+}
+
+// endTime is the completion instant to persist for rec: the one recorded
+// when it exited, so history and the live process state agree.
+func endTime(rec *ProcessRecord) time.Time {
+	if t := rec.FinishedAt(); !t.IsZero() {
+		return t
+	}
+	return time.Now()
 }
 
 // readCapturedOutput returns the stream's output capped at
@@ -181,7 +203,7 @@ func readCapturedOutput(rb *RingBuffer) (data []byte, truncated bool, dropped in
 func (h *CommandHandlers) recordEndEventually(execID string, rec *ProcessRecord) {
 	go func() {
 		exitCode, _ := rec.Wait(context.Background())
-		if err := h.hist.RecordEnd(execID, time.Now(), exitCode); err != nil {
+		if err := h.hist.RecordEnd(execID, endTime(rec), exitCode); err != nil {
 			log.Printf("agent: history RecordEnd failed for execution %s: %v", execID, err)
 		}
 	}()
@@ -226,7 +248,7 @@ func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 	defer cancel()
 	exitCode, timedOut := rec.Wait(waitCtx)
 	if !timedOut {
-		if err := h.hist.RecordEnd(execID, time.Now(), exitCode); err != nil {
+		if err := h.hist.RecordEnd(execID, endTime(rec), exitCode); err != nil {
 			log.Printf("agent: history RecordEnd failed for execution %s: %v", execID, err)
 		}
 	} else {

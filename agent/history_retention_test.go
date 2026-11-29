@@ -19,7 +19,7 @@ func TestHistoryStore_RetentionIsZeroUntilStartGC(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store.StartGC(ctx, 72*time.Hour, time.Hour)
+	store.StartGC(ctx, 72*time.Hour, time.Hour, nil)
 	if got := store.Retention(); got != 72*time.Hour {
 		t.Fatalf("Retention after StartGC = %v, want 72h", got)
 	}
