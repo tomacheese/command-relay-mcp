@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"time"
 
@@ -203,6 +204,10 @@ func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 	timeoutMs := clampTimeoutMs(p.TimeoutMs, h.defaultTimeoutMs)
 
 	rec, err := h.sandboxMgr.Start(backend.StartOptions{Command: p.Command, Cwd: p.Cwd, Env: p.Env})
+	if errors.Is(err, backend.ErrSandboxSetup) {
+		log.Printf("agent: sandbox failure: command_read setup failed: %v", err)
+		return nil, &proto.RPCError{Code: proto.ErrSandboxViolation, Message: "sandbox setup failed for this call"}
+	}
 	if err != nil {
 		log.Printf("agent: process-management failure: command_read start failed: %v", err)
 		return nil, &proto.RPCError{Code: proto.ErrInternal, Message: err.Error()}

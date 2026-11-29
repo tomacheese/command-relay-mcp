@@ -26,7 +26,18 @@ func isPowerShell(shellPath string) bool {
 // UTF-8 console encoding. -EncodedCommand carries the script as base64
 // UTF-16LE, which avoids every Windows command-line quoting hazard.
 func powerShellArgs(extra []string, command string) []string {
-	units := utf16.Encode([]rune(powerShellPreamble + command))
+	return powerShellArgsWithPreamble(extra, command, powerShellPreamble)
+}
+
+// constrainedLanguagePreamble is the part of powerShellPreamble that works in
+// ConstrainedLanguage mode, which is what PowerShell runs in inside an
+// AppContainer. The UTF-8 console setup constructs a .NET type, which that
+// mode rejects with an error on every start, so output stays in the console's
+// own code page there.
+const constrainedLanguagePreamble = "$ProgressPreference='SilentlyContinue';"
+
+func powerShellArgsWithPreamble(extra []string, command, preamble string) []string {
+	units := utf16.Encode([]rune(preamble + command))
 	raw := make([]byte, 0, len(units)*2)
 	for _, u := range units {
 		raw = append(raw, byte(u), byte(u>>8))

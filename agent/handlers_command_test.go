@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -220,6 +221,25 @@ func (alwaysSandboxSetupFailedHandle) Wait() backend.ExitResult {
 }
 func (alwaysSandboxSetupFailedHandle) Terminate(graceMs int) error { return nil }
 func (alwaysSandboxSetupFailedHandle) CloseIO()                    {}
+
+// TestCommandRead_MapsStartSetupErrorToSandboxViolation covers a backend
+// (the Windows one) that reports a setup failure from Start itself: the
+// command never ran and the result is sandbox_violation, not internal_error.
+func TestCommandRead_MapsStartSetupErrorToSandboxViolation(t *testing.T) {
+	hist, err := OpenHistoryStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("OpenHistoryStore: %v", err)
+	}
+	defer hist.Close()
+	failing := &fixedResultBackend{startErr: fmt.Errorf("%w: profile creation failed", backend.ErrSandboxSetup)}
+	h := NewCommandHandlers(NewManager(alwaysStartErrorBackend{}, 4<<20, 4<<20, time.Hour), NewManager(failing, 4<<20, 4<<20, time.Hour), hist, "pine", 5000)
+
+	params, _ := json.Marshal(CommandExecParams{Command: "true", TimeoutMs: 5000})
+	_, rpcErr := h.Read(context.Background(), params)
+	if rpcErr == nil || rpcErr.Code != proto.ErrSandboxViolation || rpcErr.Message != "sandbox setup failed for this call" {
+		t.Fatalf("rpcErr = %+v, want sandbox_violation with the setup-failed message", rpcErr)
+	}
+}
 
 // alwaysStartErrorBackend simulates the backend itself failing to spawn a
 // process at all (distinct from a sandbox setup failure inside an

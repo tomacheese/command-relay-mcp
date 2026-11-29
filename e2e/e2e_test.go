@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -607,7 +608,7 @@ func TestE2E_CommandReadSandboxDeniesWriteAndNetwork(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "should-not-exist")
 	res, err := h.mcpClient.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "command_read",
-		Arguments: map[string]any{"device_id": "e2e-device", "command": "echo x > " + target, "timeout_ms": 5000},
+		Arguments: map[string]any{"device_id": "e2e-device", "command": cmdWriteFile(target), "timeout_ms": 5000},
 	})
 	if err != nil {
 		t.Fatalf("CallTool command_read: %v", err)
@@ -620,7 +621,7 @@ func TestE2E_CommandReadSandboxDeniesWriteAndNetwork(t *testing.T) {
 			}
 		}
 		if strings.Contains(msg, "unsupported") {
-			t.Skip("Landlock not supported on this Agent's kernel")
+			t.Skip("command_read sandbox is not supported on this Agent")
 		}
 		t.Fatalf("command_read returned tool error: %s", msg)
 	}
@@ -656,15 +657,41 @@ func TestE2E_CommandReadSandboxDeniesWriteAndNetwork(t *testing.T) {
 	if netErr != nil {
 		t.Fatalf("Listen: %v", netErr)
 	}
-	defer ln.Close()
+	// Positive control for the write denial above: the same kind of write into
+	// the scratch directory must succeed, so the denial is not just a shell
+	// that cannot run commands.
+	var scratchOut struct {
+		ExitCode *int `json:"exit_code"`
+	}
+	h.callTool(t, "command_read", map[string]any{
+		"device_id": "e2e-device", "command": cmdWriteScratch(), "timeout_ms": 10000,
+	}, &scratchOut)
+	if scratchOut.ExitCode == nil || *scratchOut.ExitCode != 0 {
+		t.Fatalf("writing into the scratch directory failed: exit code %v", scratchOut.ExitCode)
+	}
+
+	// A failing exit code alone would also happen if the command could not
+	// run at all; a listener that saw no connection shows none was made. The
+	// backend tests carry the positive controls for the Windows probe.
+	var accepted atomic.Int32
+	netServer := &http.Server{ConnState: func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			accepted.Add(1)
+		}
+	}}
+	go netServer.Serve(ln)
+	defer netServer.Close()
 
 	var netOut struct {
 		ExitCode *int `json:"exit_code"`
 	}
 	h.callTool(t, "command_read", map[string]any{
-		"device_id": "e2e-device", "command": "echo connect-attempt > /dev/tcp/" + ln.Addr().String(), "timeout_ms": 5000,
+		"device_id": "e2e-device", "command": cmdConnect(ln.Addr().String()), "timeout_ms": 5000,
 	}, &netOut)
 	if netOut.ExitCode == nil || *netOut.ExitCode == 0 {
 		t.Fatal("network connect unexpectedly succeeded from inside the sandboxed command_read")
+	}
+	if got := accepted.Load(); got != 0 {
+		t.Fatalf("listener accepted %d connection(s) from the sandboxed command_read, want 0", got)
 	}
 }

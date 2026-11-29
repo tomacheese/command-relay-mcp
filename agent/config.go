@@ -32,6 +32,9 @@ type Config struct {
 	// non-empty. It exists so the update path can be tested against a local
 	// fixture server.
 	AutoUpdateReleasesURL string
+	// CommandReadRoots narrows the directories a Windows command_read
+	// sandbox may read (semicolon-separated); empty means every fixed drive.
+	CommandReadRoots string
 }
 
 // LoadConfig reads every Agent setting from the environment, applying
@@ -53,6 +56,7 @@ func LoadConfig() Config {
 		AutoUpdateInterval:    envDurationOr("AUTO_UPDATE_INTERVAL", 6*time.Hour),
 		LogFilePath:           os.Getenv("LOG_FILE_PATH"),
 		AutoUpdateReleasesURL: os.Getenv("AUTO_UPDATE_RELEASES_URL"),
+		CommandReadRoots:      os.Getenv("COMMAND_READ_ROOTS"),
 	}
 }
 
