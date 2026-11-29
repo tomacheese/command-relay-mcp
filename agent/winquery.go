@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/xml"
 	"fmt"
 	"sort"
 	"strings"
@@ -72,8 +73,6 @@ func formatServiceUnitLine(info serviceInfo) string {
 	return fmt.Sprintf("%s loaded %s %s %s\n", info.Name, active, sub, info.Description)
 }
 
-const eventTimeLayout = "2006-01-02T15:04:05.999"
-
 // journalXPath builds the event query matching events logged by a provider
 // named like one of names, or whose event data names one of them, at or after
 // since. Names containing a single quote are skipped because XPath 1.0 has
@@ -90,42 +89,62 @@ func journalXPath(since time.Time, names ...string) string {
 		since.UTC().Format("2006-01-02T15:04:05.000Z"), strings.Join(matches, " or "))
 }
 
-// eventLine is one event block from `wevtutil qe /f:text`.
+// eventLine is one rendered event: its UTC time and one output line.
 type eventLine struct {
 	At   time.Time
 	Text string
 }
 
-// parseWevtutilText splits `wevtutil qe /f:text` output into events. Each
-// event starts with an "Event[n]:" line and carries a "Date:" line; a block
-// without a parseable date keeps the zero time.
-func parseWevtutilText(out string) []eventLine {
-	var events []eventLine
-	var current *strings.Builder
-	var at time.Time
-	flush := func() {
-		if current != nil {
-			events = append(events, eventLine{At: at, Text: current.String()})
+// eventXML holds the fields of a Windows event XML document that
+// formatEventXML renders.
+type eventXML struct {
+	System struct {
+		Provider struct {
+			Name string `xml:"Name,attr"`
+		} `xml:"Provider"`
+		EventID     int    `xml:"EventID"`
+		Level       int    `xml:"Level"`
+		Channel     string `xml:"Channel"`
+		TimeCreated struct {
+			SystemTime string `xml:"SystemTime,attr"`
+		} `xml:"TimeCreated"`
+	} `xml:"System"`
+	EventData struct {
+		Data []struct {
+			Name  string `xml:"Name,attr"`
+			Value string `xml:",chardata"`
+		} `xml:"Data"`
+	} `xml:"EventData"`
+}
+
+var eventLevelNames = map[int]string{1: "Critical", 2: "Error", 3: "Warning", 4: "Information", 5: "Verbose"}
+
+// formatEventXML renders one event as a single journal-like line:
+// "<UTC time> <channel> <provider>[<id>] <level>: name=value ...".
+func formatEventXML(raw string) (eventLine, error) {
+	var event eventXML
+	if err := xml.Unmarshal([]byte(raw), &event); err != nil {
+		return eventLine{}, fmt.Errorf("event xml: %w", err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, event.System.TimeCreated.SystemTime)
+	if err != nil {
+		return eventLine{}, fmt.Errorf("event time %q: %w", event.System.TimeCreated.SystemTime, err)
+	}
+	level, ok := eventLevelNames[event.System.Level]
+	if !ok {
+		level = "Information" // level 0 (LogAlways) is reported as informational
+	}
+	var data []string
+	for _, d := range event.EventData.Data {
+		if d.Name != "" {
+			data = append(data, d.Name+"="+d.Value)
+		} else {
+			data = append(data, d.Value)
 		}
 	}
-	for _, line := range strings.SplitAfter(out, "\n") {
-		if strings.HasPrefix(line, "Event[") {
-			flush()
-			current = &strings.Builder{}
-			at = time.Time{}
-		}
-		if current == nil {
-			continue
-		}
-		current.WriteString(line)
-		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "Date:") {
-			if parsed, err := time.ParseInLocation(eventTimeLayout, strings.TrimSpace(strings.TrimPrefix(trimmed, "Date:")), time.Local); err == nil {
-				at = parsed
-			}
-		}
-	}
-	flush()
-	return events
+	line := fmt.Sprintf("%s %s %s[%d] %s: %s\n", at.UTC().Format("2006-01-02T15:04:05.000Z"),
+		event.System.Channel, event.System.Provider.Name, event.System.EventID, level, strings.Join(data, " "))
+	return eventLine{At: at, Text: line}, nil
 }
 
 // mergeEvents combines events from several channels, newest first, and keeps

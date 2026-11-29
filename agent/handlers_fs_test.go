@@ -231,7 +231,7 @@ func TestFileRead_EnforcesLimitOnOpenedFileAfterGrowth(t *testing.T) {
 		t.Fatalf("initial size = %d, want at most %d", initialInfo.Size(), proto.MaxFileReadBytes)
 	}
 
-	appender, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	appender, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

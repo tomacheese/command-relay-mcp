@@ -57,41 +57,43 @@ func TestJournalXPath_SkipsNamesWithQuotes(t *testing.T) {
 	}
 }
 
-const wevtutilSample = `Event[0]:
-  Log Name: System
-  Source: Service Control Manager
-  Date: 2026-11-29T20:50:01.123
-  Event ID: 7036
-  Description:
-The Print Spooler service entered the running state.
+// Events captured from a Windows Server 2022 test machine through EvtRender.
+const (
+	serviceStateEventXML = `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Service Control Manager' Guid='{555908d1-a6d7-4695-8e1e-26931d2012f4}' EventSourceName='Service Control Manager'/><EventID Qualifiers='16384'>7036</EventID><Version>0</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8080000000000000</Keywords><TimeCreated SystemTime='2026-11-29T14:08:51.4003369Z'/><EventRecordID>446</EventRecordID><Correlation/><Execution ProcessID='684' ThreadID='2776'/><Channel>System</Channel><Computer>WINRELAY</Computer><Security/></System><EventData><Data Name='param1'>Command Relay Agent</Data><Data Name='param2'>実行中</Data><Binary>63006F006D006D0061006E0064002D00720065006C00610079002D006100670065006E0074002F0034000000</Binary></EventData></Event>`
+	serviceCrashEventXML = `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Service Control Manager' Guid='{555908d1-a6d7-4695-8e1e-26931d2012f4}' EventSourceName='Service Control Manager'/><EventID Qualifiers='49152'>7031</EventID><Version>0</Version><Level>2</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8080000000000000</Keywords><TimeCreated SystemTime='2026-11-29T14:08:46.3885976Z'/><EventRecordID>445</EventRecordID><Correlation/><Execution ProcessID='684' ThreadID='2776'/><Channel>System</Channel><Computer>WINRELAY</Computer><Security/></System><EventData><Data Name='param1'>Command Relay Agent</Data><Data Name='param2'>1</Data><Data>unnamed</Data></EventData></Event>`
+)
 
-Event[1]:
-  Log Name: System
-  Source: Service Control Manager
-  Date: 2026-11-29T20:40:00.000
-  Event ID: 7036
-  Description:
-The Print Spooler service entered the stopped state.
-
-`
-
-func TestParseWevtutilText(t *testing.T) {
-	events := parseWevtutilText(wevtutilSample)
-	if len(events) != 2 {
-		t.Fatalf("events = %d, want 2", len(events))
+func TestFormatEventXML(t *testing.T) {
+	event, err := formatEventXML(serviceStateEventXML)
+	if err != nil {
+		t.Fatal(err)
 	}
-	wantFirst := time.Date(2026, 11, 29, 20, 50, 1, 123_000_000, time.Local)
-	if !events[0].At.Equal(wantFirst) {
-		t.Fatalf("first event time = %v, want %v", events[0].At, wantFirst)
+	want := "2026-11-29T14:08:51.400Z System Service Control Manager[7036] Information: param1=Command Relay Agent param2=実行中\n"
+	if event.Text != want {
+		t.Fatalf("text = %q, want %q", event.Text, want)
 	}
-	if got := joinEvents(events); got != wevtutilSample {
-		t.Fatalf("round trip = %q, want %q", got, wevtutilSample)
+	if wantAt := time.Date(2026, 11, 29, 14, 8, 51, 400_336_900, time.UTC); !event.At.Equal(wantAt) {
+		t.Fatalf("time = %v, want %v", event.At, wantAt)
 	}
 }
 
-func TestParseWevtutilText_IgnoresPreamble(t *testing.T) {
-	if events := parseWevtutilText("no events here\n"); len(events) != 0 {
-		t.Fatalf("events = %+v, want none", events)
+func TestFormatEventXML_ErrorLevelAndUnnamedData(t *testing.T) {
+	event, err := formatEventXML(serviceCrashEventXML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "2026-11-29T14:08:46.388Z System Service Control Manager[7031] Error: param1=Command Relay Agent param2=1 unnamed\n"
+	if event.Text != want {
+		t.Fatalf("text = %q, want %q", event.Text, want)
+	}
+}
+
+func TestFormatEventXML_RejectsMalformedInput(t *testing.T) {
+	if _, err := formatEventXML("<Event>"); err == nil {
+		t.Fatal("expected an error for truncated xml")
+	}
+	if _, err := formatEventXML("<Event><System><TimeCreated SystemTime='yesterday'/></System></Event>"); err == nil {
+		t.Fatal("expected an error for an unparseable time")
 	}
 }
 

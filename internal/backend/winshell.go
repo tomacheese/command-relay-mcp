@@ -7,10 +7,12 @@ import (
 	"unicode/utf16"
 )
 
-// powerShellUTF8Preamble forces UTF-8 for console input and output and for
-// native command output, so Japanese text is not mangled by legacy code
-// pages. It is prepended to every command run through PowerShell.
-const powerShellUTF8Preamble = "[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+// powerShellPreamble is prepended to every command run through PowerShell.
+// It forces UTF-8 for console input and output and for native command
+// output, so Japanese text is not mangled by legacy code pages, and silences
+// the progress stream, which Windows PowerShell 5.1 otherwise serializes as
+// CLIXML onto stderr when its output is redirected.
+const powerShellPreamble = "$ProgressPreference='SilentlyContinue';[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
 
 // isPowerShell reports whether shellPath names PowerShell 7 (pwsh) or
 // Windows PowerShell, ignoring case, directory and an optional .exe suffix.
@@ -24,7 +26,7 @@ func isPowerShell(shellPath string) bool {
 // UTF-8 console encoding. -EncodedCommand carries the script as base64
 // UTF-16LE, which avoids every Windows command-line quoting hazard.
 func powerShellArgs(extra []string, command string) []string {
-	units := utf16.Encode([]rune(powerShellUTF8Preamble + command))
+	units := utf16.Encode([]rune(powerShellPreamble + command))
 	raw := make([]byte, 0, len(units)*2)
 	for _, u := range units {
 		raw = append(raw, byte(u), byte(u>>8))

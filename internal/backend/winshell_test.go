@@ -48,7 +48,7 @@ func TestPowerShellArgs(t *testing.T) {
 		t.Fatalf("args = %q", args)
 	}
 	script := decodeEncodedCommand(t, args[len(args)-1])
-	wantScript := "[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=[System.Text.UTF8Encoding]::new($false);Write-Output 'こんにちは'"
+	wantScript := "$ProgressPreference='SilentlyContinue';[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=[System.Text.UTF8Encoding]::new($false);Write-Output 'こんにちは'"
 	if script != wantScript {
 		t.Fatalf("script = %q, want %q", script, wantScript)
 	}

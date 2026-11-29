@@ -59,6 +59,11 @@ var (
 // target (or the compiled binary itself) shares one build.
 func realAgentBinary(t *testing.T) string {
 	t.Helper()
+	// E2E_AGENT_BINARY points at a prebuilt agent for machines without a Go
+	// toolchain (the Windows test VM).
+	if prebuilt := os.Getenv("E2E_AGENT_BINARY"); prebuilt != "" {
+		return prebuilt
+	}
 	builtAgentBinaryOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "e2e-agent-bin-")
 		if err != nil {

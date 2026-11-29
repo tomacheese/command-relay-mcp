@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"strconv"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -159,19 +158,20 @@ func (h *ReadQueryHandlers) queryEventLog(ctx context.Context, p ReadQueryParams
 	}
 	xpath := journalXPath(since, names...)
 
+	ctx, cancel := context.WithTimeout(ctx, readQueryTimeout)
+	defer cancel()
 	var chunks [][]eventLine
 	for _, channel := range journalChannels {
-		result, rpcErr := h.runCommand(ctx, readQueryCommand{
-			name: "wevtutil.exe",
-			args: []string{"qe", channel, "/q:" + xpath, "/c:" + strconv.Itoa(lines), "/rd:true", "/f:text"},
-		})
-		if rpcErr != nil {
-			return nil, rpcErr
+		events, err := queryChannelEvents(ctx, channel, xpath, lines)
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return ReadQueryResult{TimedOut: true}, nil
+		case errors.Is(err, context.Canceled):
+			return nil, &proto.RPCError{Code: proto.ErrTimeout, Message: "read query was canceled"}
+		case err != nil:
+			return nil, internalQueryError("event log could not be queried")
 		}
-		if result.TimedOut || result.ExitCode == nil || *result.ExitCode != 0 {
-			return result, nil
-		}
-		chunks = append(chunks, parseWevtutilText(result.Stdout))
+		chunks = append(chunks, events)
 	}
 	merged := joinEvents(mergeEvents(lines, chunks...))
 	result := okResult(merged)
