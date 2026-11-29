@@ -27,8 +27,9 @@ func sandboxExecMain(args []string) bool {
 }
 
 // setupSandbox probes Landlock once and, when available, returns the
-// manager that serves command_read.
-func setupSandbox(ctx context.Context, cfg agent.Config) (*agent.Manager, bool) {
+// manager that serves command_read. The string is the reason the sandbox is
+// unavailable, empty when it is supported.
+func setupSandbox(ctx context.Context, cfg agent.Config) (*agent.Manager, bool, string) {
 	selfPath, err := os.Executable()
 	if err != nil {
 		log.Fatalf("agent: os.Executable: %v", err)
@@ -36,11 +37,11 @@ func setupSandbox(ctx context.Context, cfg agent.Config) (*agent.Manager, bool) 
 	sandboxBackend := backend.NewSandboxedBackend(selfPath, cfg.DefaultShell)
 	if !agent.ProbeSandbox(sandboxBackend) {
 		log.Print("agent: sandbox (Landlock) not available on this kernel; command_read will return unsupported")
-		return nil, false
+		return nil, false, "Landlock sandbox probe failed on this kernel"
 	}
 	mgr := agent.NewManager(sandboxBackend, cfg.StdoutBufferBytes, cfg.StderrBufferBytes, cfg.FinishedProcessTTL)
 	mgr.StartGC(ctx, time.Minute)
-	return mgr, true
+	return mgr, true, ""
 }
 
 // landlockExecMain applies a strict, non-BestEffort Landlock ruleset —

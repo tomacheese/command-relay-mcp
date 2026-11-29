@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 	"time"
@@ -103,7 +104,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 		ReleasesAPIURL: cfg.AutoUpdateReleasesURL,
 	})
 
-	sandboxMgr, sandboxSupported := setupSandbox(ctx, cfg)
+	sandboxMgr, sandboxSupported, sandboxReason := setupSandbox(ctx, cfg)
 
 	cmdHandlers := agent.NewCommandHandlers(mgr, sandboxMgr, hist, cfg.DeviceID, 30_000)
 	procHandlers := agent.NewProcessHandlers(mgr, sandboxMgr, hist, cfg.DeviceID)
@@ -136,7 +137,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodFileDelete, fileHandlers.Delete)
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
 
-	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true}
+	caps := buildCapabilities(sandboxSupported, sandboxReason, exec.LookPath)
 	conn := agent.NewConnection(cfg, d, caps)
 
 	log.Printf("agent: connecting to %s as device %q", cfg.GatewayURL, cfg.DeviceID)

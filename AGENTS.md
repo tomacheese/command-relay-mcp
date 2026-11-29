@@ -34,7 +34,7 @@ CI (`.github/workflows/build.yml`) also runs `systemd-analyze verify --user` on 
 
 Environment variables, read in `gateway/config.go` and `agent/config.go`.
 
-- Gateway: `MCP_LISTEN_ADDRESS` (default `:8080`), `AGENT_LISTEN_ADDRESS` (default `:8081`), `AGENT_SHARED_SECRET`.
+- Gateway: `MCP_LISTEN_ADDRESS` (default `:8080`), `AGENT_LISTEN_ADDRESS` (default `:8081`), `AGENT_SHARED_SECRET`, `DEVICE_REGISTRY_PATH` (default empty = known-device list kept in memory only; when set, the Gateway persists every device that has connected to this JSON file, read in `gateway/config.go`, and refuses to start if the file is corrupt or its directory is unwritable).
 - Agent: `DEVICE_ID`, `DEVICE_SECRET`, `GATEWAY_URL` (required); `DEFAULT_SHELL`, `STDOUT_BUFFER_BYTES`, `STDERR_BUFFER_BYTES`, `FINISHED_PROCESS_TTL`, `HISTORY_RETENTION`, `AUTO_UPDATE_ENABLED`, `AUTO_UPDATE_INTERVAL` (defaults in `agent/config.go`); `AUTO_UPDATE_RELEASES_URL` (testing aid: replaces the GitHub latest-release endpoint, default empty); `LOG_FILE_PATH` (default empty = stderr; set by `install` on Windows); `HISTORY_DB_PATH` (default `agent-history.db`, read in `agent/cmd/main.go`; set in the systemd unit and by `install` on Windows). `DEFAULT_SHELL` accepts single or double quotes for paths with spaces and defaults to `/bin/bash -lc` on Linux and to `pwsh`, else `powershell`, on Windows.
 
 ## Conventions

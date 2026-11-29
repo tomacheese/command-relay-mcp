@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"time"
 
 	"command-relay-mcp/agent"
 	"command-relay-mcp/internal/proto"
@@ -19,6 +20,42 @@ type DeviceSummary struct {
 	DeviceID string `json:"device_id"`
 	OS       string `json:"os"`
 	Arch     string `json:"arch"`
+	// Connected is false for a device that connected before but is offline now.
+	Connected bool `json:"connected"`
+	// LastSeenAt is an RFC3339 UTC time, set only when Connected is false.
+	LastSeenAt   string             `json:"last_seen_at,omitempty"`
+	AgentVersion string             `json:"agent_version,omitempty"`
+	Capabilities DeviceCapabilities `json:"capabilities"`
+}
+
+type DeviceCapabilities struct {
+	Sandbox SandboxCapability `json:"sandbox"`
+	// Docker and Tmux are omitted when the Agent did not report them.
+	Docker *bool `json:"docker,omitempty"`
+	Tmux   *bool `json:"tmux,omitempty"`
+}
+
+type SandboxCapability struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func summarizeDevice(d DeviceInfo) DeviceSummary {
+	s := DeviceSummary{
+		DeviceID: d.DeviceID, OS: d.OS, Arch: d.Arch, Connected: d.Connected, AgentVersion: d.AgentVersion,
+		Capabilities: DeviceCapabilities{
+			Sandbox: SandboxCapability{Supported: d.Capabilities.CommandRead},
+			Docker:  d.Capabilities.Docker,
+			Tmux:    d.Capabilities.Tmux,
+		},
+	}
+	if !d.Capabilities.CommandRead {
+		s.Capabilities.Sandbox.Reason = d.Capabilities.SandboxUnavailableReason
+	}
+	if !d.Connected {
+		s.LastSeenAt = d.LastSeenAt.UTC().Format(time.RFC3339)
+	}
+	return s
 }
 
 type DevicesListResult struct {
@@ -53,11 +90,11 @@ func deviceCall(ctx context.Context, reg *Registry, deviceID, method string, par
 func NewMCPServer(reg *Registry) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "command-relay-mcp", Version: version.Version}, nil)
 
-	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List Agents currently connected to the Gateway."},
+	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them). Capabilities of an offline device come from its last connection and may be stale."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, DevicesListResult, error) {
 			var out DevicesListResult
 			for _, d := range reg.List() {
-				out.Devices = append(out.Devices, DeviceSummary{DeviceID: d.DeviceID, OS: d.OS, Arch: d.Arch})
+				out.Devices = append(out.Devices, summarizeDevice(d))
 			}
 			return nil, out, nil
 		})
@@ -81,6 +118,7 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerFilesystemTools(server, reg)
 	registerReadQueryTools(server, reg)
 	registerTmuxTools(server, reg)
+	registerBatchTool(server, reg)
 
 	return server
 }

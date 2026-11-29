@@ -35,6 +35,27 @@ Three tools drive interactive tmux sessions without hand-built `tmux send-keys` 
 
 Sessions created through the Agent belong to the Agent's process tree, so with the shipped systemd unit (`KillMode=control-group`) they end when the Agent service stops or restarts, including a self-update restart.
 
+## Batch calls
+
+`batch_call` runs several independent tool calls in one MCP request and returns one result per call, so a fleet check does not need one round trip per tool and device. Existing tools behave exactly as before.
+
+```json
+{
+  "calls": [
+    {"id": "ps", "tool": "docker_ps", "device_ids": ["pine", "orange", "nuts"]},
+    {"id": "list", "tool": "devices_list"},
+    {"tool": "file_read", "arguments": {"device_id": "pine", "path": "/etc/hostname"}}
+  ],
+  "call_timeout_ms": 30000
+}
+```
+
+- **Entries** are independent and run concurrently (up to 16 at a time). Each has a `tool`, optional `arguments` (validated by that tool's own schema), and an optional caller-chosen `id`. Non-empty `id`s must be unique.
+- **Fan-out:** `device_ids` (or `all_devices: true` for every currently connected device) applies one call to many devices, injecting `device_id` into `arguments`. It is allowed only for read-only tools and `command_exec`, so it multiplies `command_exec` reach to every listed device; `/mcp` has no authentication, so keep it behind network access control.
+- **Results** are in entry order, then target order. Each has `index`, the entry's `id` (if given), `tool`, `device_id` (when known), and `status`: `ok` (with `result`), `error`, or `offline` (with `error.code` and `error.message`). A device that is offline, times out, or fails never discards the other results. The Gateway only knows connected devices, so `offline` is reported for a `device_id` you name; `all_devices` lists only connected ones.
+- **Timeouts:** `call_timeout_ms` (at most 86400000, i.e. 24 hours) bounds each call (reported as `error` with code `timeout`; a timed-out `command_exec` may still be running on the device). Without it a call that never answers keeps the response waiting.
+- **Limits:** at most 100 entries and 300 expanded calls per request; a violating request, a duplicate `id`, or a negative `call_timeout_ms` is rejected before anything runs. An invalid single entry (unknown tool, `batch_call` nested, fan-out of another mutating tool, bad arguments) fails only itself with `invalid_request`.
+
 ## Long-running commands
 
 A synchronous `command_exec` holds the MCP request open until the command exits or `timeout_ms` elapses. For commands that outlast the request lifetime, call `command_exec` with `async: true`: it returns immediately with `process_id` and `execution_id`, and `timeout_ms` does not apply. `command_read` does not support `async`.
@@ -58,6 +79,26 @@ docker run -p 8080:8080 -p 8081:8081 \
 ```
 
 See the [Releases](../../releases) page for versioned tags.
+
+#### Known devices
+
+`devices_list` returns every device the Gateway has seen, not only the connected ones. Each entry has `device_id`, `os`, `arch`, `connected`, `agent_version` and `capabilities`; a device that is offline also has `last_seen_at` (RFC 3339, UTC), the time it last connected or disconnected.
+
+- `capabilities.sandbox` is `{"supported": true}` when `command_read` works on that device, or `{"supported": false, "reason": "..."}` when it does not and the Agent knows why.
+- `capabilities.docker` and `capabilities.tmux` report whether the binary is on the Agent's `PATH`. They are omitted when the Agent does not report them (older Agents), so an omitted value means unknown, not unavailable.
+- For an offline device, `capabilities` and `agent_version` come from its last connection and may be stale.
+
+By default the list of known devices lives in memory, so a Gateway restart forgets offline devices. Set `DEVICE_REGISTRY_PATH` to a file path to keep it across restarts; in Docker, mount a volume for that path:
+
+```bash
+docker run -p 8080:8080 -p 8081:8081 \
+  -e AGENT_SHARED_SECRET=secret \
+  -e DEVICE_REGISTRY_PATH=/data/devices.json \
+  -v relay-data:/data \
+  ghcr.io/tomacheese/command-relay-mcp:latest
+```
+
+The file holds device metadata only, never `AGENT_SHARED_SECRET` or any device secret. The Gateway refuses to start if the file exists but cannot be parsed, or if its directory is not writable. Because `/mcp` has no authentication, anyone who can reach it can also see offline devices and Agent versions.
 
 ### Agent
 

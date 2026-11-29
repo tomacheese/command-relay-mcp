@@ -21,6 +21,12 @@ func main() {
 	defer cancel()
 
 	reg := gateway.NewRegistry()
+	if cfg.DeviceRegistryPath != "" {
+		var err error
+		if reg, err = gateway.NewPersistentRegistry(cfg.DeviceRegistryPath); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	verify := func(secret string) bool {
 		return cfg.AgentSecret != "" && subtle.ConstantTimeCompare([]byte(cfg.AgentSecret), []byte(secret)) == 1
