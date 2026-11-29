@@ -10,11 +10,11 @@ before:
     - go mod tidy
 
 builds:
-  # Only the Agent is released as a standalone binary (deployed as a
-  # systemd service). The Gateway is Docker-only (see release.yml) and
-  # only the Agent uses the Linux-only Landlock/namespace backend
-  # (internal/backend/*_linux.go — there is no Windows Agent), so this
-  # never targets darwin/windows.
+  # Only the Agent is released as a standalone binary (a systemd user
+  # service on Linux, a Windows service on Windows). The Gateway is
+  # Docker-only (see release.yml). The Agent is built for linux/amd64,
+  # linux/arm64 and windows/amd64; there is no darwin build and no
+  # windows/arm64 build.
   - id: agent
     main: ./agent/cmd
     binary: command-relay-agent
@@ -22,14 +22,21 @@ builds:
       - CGO_ENABLED=0
     goos:
       - linux
+      - windows
     goarch:
       - amd64
       - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
     ldflags:
       - -s -w -X command-relay-mcp/internal/version.Version={{.Version}}
 
 archives:
   - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     name_template: >-
       {{ .ProjectName }}_
       {{- title .Os }}_

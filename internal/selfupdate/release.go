@@ -1,6 +1,7 @@
 // Package selfupdate periodically checks GitHub Releases for a newer
-// Agent build, downloads and verifies it, and re-execs the running
-// process into the new binary.
+// Agent build, downloads and verifies it, and switches to it: on Linux by
+// re-execing the running process, on Windows through a detached updater that
+// swaps the binary while the service is stopped.
 package selfupdate
 
 import (
@@ -39,17 +40,28 @@ func updateNeeded(currentVersion, tagName string) bool {
 }
 
 // archiveAssetName returns the release archive filename .goreleaser.yaml's
-// archive template produces for goarch. Only the two goarch values the
-// Agent is built for are supported.
-func archiveAssetName(goarch string) (string, error) {
-	switch goarch {
-	case "amd64":
+// archive template produces for goos/goarch. Only the platforms the Agent
+// is built for are supported.
+func archiveAssetName(goos, goarch string) (string, error) {
+	switch {
+	case goos == "linux" && goarch == "amd64":
 		return binaryName + "_Linux_x86_64.tar.gz", nil
-	case "arm64":
+	case goos == "linux" && goarch == "arm64":
 		return binaryName + "_Linux_arm64.tar.gz", nil
+	case goos == "windows" && goarch == "amd64":
+		return binaryName + "_Windows_x86_64.zip", nil
 	default:
-		return "", fmt.Errorf("selfupdate: unsupported GOARCH %q", goarch)
+		return "", fmt.Errorf("selfupdate: unsupported platform %s/%s", goos, goarch)
 	}
+}
+
+// binaryFileName returns the executable's file name inside the release
+// archive for goos.
+func binaryFileName(goos string) string {
+	if goos == "windows" {
+		return binaryName + ".exe"
+	}
+	return binaryName
 }
 
 // selectAsset finds the release asset with the exact given name.

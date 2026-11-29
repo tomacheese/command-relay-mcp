@@ -44,7 +44,7 @@ func deviceCall(ctx context.Context, reg *Registry, deviceID, method string, par
 }
 
 // NewMCPServer registers every tool group against the given
-// Registry, for Linux only. Every tool is registered unconditionally
+// Registry. Every tool is registered unconditionally
 // regardless of any device's advertised capabilities
 // (proto.Capabilities): an unsupported capability is reported entirely
 // by the Agent's own per-call capability check (e.g.

@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"command-relay-mcp/internal/proto"
 )
 
@@ -77,11 +75,10 @@ func (h *FileHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *pro
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	file, err := openForRead(path)
 	if err != nil {
 		return nil, osErrorToRPCError(err)
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	data, rpcErr := readOpenedFile(file)
 	if rpcErr != nil {

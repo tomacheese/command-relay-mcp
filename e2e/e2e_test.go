@@ -10,10 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +21,9 @@ import (
 	"command-relay-mcp/internal/proto"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// normalizeEOL converts CRLF to LF so assertions hold for PowerShell output.
+func normalizeEOL(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
 type harness struct {
 	mcpClient *mcp.ClientSession
@@ -58,13 +59,18 @@ var (
 // target (or the compiled binary itself) shares one build.
 func realAgentBinary(t *testing.T) string {
 	t.Helper()
+	// E2E_AGENT_BINARY points at a prebuilt agent for machines without a Go
+	// toolchain (the Windows test VM).
+	if prebuilt := os.Getenv("E2E_AGENT_BINARY"); prebuilt != "" {
+		return prebuilt
+	}
 	builtAgentBinaryOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "e2e-agent-bin-")
 		if err != nil {
 			builtAgentBinaryErr = err
 			return
 		}
-		binPath := filepath.Join(dir, "command-relay-agent")
+		binPath := filepath.Join(dir, "command-relay-agent"+exeSuffix)
 		build := exec.Command("go", "build", "-o", binPath, "command-relay-mcp/agent/cmd")
 		if out, err := build.CombinedOutput(); err != nil {
 			builtAgentBinaryErr = err
@@ -95,14 +101,10 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	}
 	t.Cleanup(func() { hist.Close() })
 
-	mgr := agent.NewManager(backend.NewLinuxBackend([]string{"/bin/bash", "-lc"}), 4<<20, 4<<20, time.Hour)
+	mgr := agent.NewManager(backend.NewDefaultBackend(testShell), 4<<20, 4<<20, time.Hour)
 
-	sandboxBackend := backend.NewSandboxedBackend(realAgentBinary(t), []string{"/bin/bash", "-lc"})
-	sandboxSupported := agent.ProbeSandbox(sandboxBackend)
-	var sandboxMgr *agent.Manager
-	if sandboxSupported {
-		sandboxMgr = agent.NewManager(sandboxBackend, 4<<20, 4<<20, time.Hour)
-	}
+	sandboxMgr := newSandboxManager(t)
+	sandboxSupported := sandboxMgr != nil
 
 	cmdHandlers := agent.NewCommandHandlers(mgr, sandboxMgr, hist, deviceID, 30_000)
 	procHandlers := agent.NewProcessHandlers(mgr, sandboxMgr, hist, deviceID)
@@ -216,7 +218,7 @@ func TestE2E_CommandExecRunsRealShellCommand(t *testing.T) {
 	if res.TimedOut || res.ExitCode == nil || *res.ExitCode != 0 {
 		t.Fatalf("res = %+v", res)
 	}
-	if res.Stdout != "mcp-e2e-ok\n" {
+	if normalizeEOL(res.Stdout) != "mcp-e2e-ok\n" {
 		t.Fatalf("stdout = %q", res.Stdout)
 	}
 }
@@ -263,7 +265,7 @@ func TestE2E_CommandExecTimeoutContinuesAndIsTrackable(t *testing.T) {
 
 	var res agent.CommandExecResult
 	h.callTool(t, "command_exec", map[string]any{
-		"device_id": "e2e-device", "command": "sleep 0.3; echo done-after-timeout",
+		"device_id": "e2e-device", "command": cmdSleepThenEcho(300, "done-after-timeout"),
 		"timeout_ms": 50,
 	}, &res)
 	if !res.TimedOut || res.ExitCode != nil {
@@ -274,8 +276,8 @@ func TestE2E_CommandExecTimeoutContinuesAndIsTrackable(t *testing.T) {
 	}
 
 	// The real OS process is still alive past the command_exec timeout.
-	if _, err := os.Stat("/proc/" + strconv.Itoa(res.OSPID)); err != nil {
-		t.Fatalf("expected pid %d to still be running after the command_exec timeout: %v", res.OSPID, err)
+	if !processAlive(res.OSPID) {
+		t.Fatalf("expected pid %d to still be running after the command_exec timeout", res.OSPID)
 	}
 
 	var waitRes agent.ProcessWaitResult
@@ -289,7 +291,7 @@ func TestE2E_CommandExecTimeoutContinuesAndIsTrackable(t *testing.T) {
 		"device_id": "e2e-device", "process_id": res.ProcessID,
 		"stdout_offset": int64(0), "stderr_offset": int64(0), "max_bytes": 4096,
 	}, &readRes)
-	if readRes.Stdout != "done-after-timeout\n" {
+	if normalizeEOL(readRes.Stdout) != "done-after-timeout\n" {
 		t.Fatalf("stdout = %q", readRes.Stdout)
 	}
 }
@@ -298,15 +300,15 @@ func TestE2E_ProcessLifecycleOverRealOSProcess(t *testing.T) {
 	h := newHarness(t)
 
 	var started agent.ProcessStartResult
-	h.callTool(t, "process_start", map[string]any{"device_id": "e2e-device", "command": "for i in 1 2 3; do echo line-$i; sleep 0.05; done"}, &started)
+	h.callTool(t, "process_start", map[string]any{"device_id": "e2e-device", "command": cmdThreeLines()}, &started)
 	if started.ProcessID == "" || started.OSPID == 0 {
 		t.Fatalf("started = %+v", started)
 	}
 
 	// Confirm the OS process genuinely exists right now (real process,
-	// not a mock): /proc/<pid> must be present on this Linux host.
-	if _, err := os.Stat("/proc/" + strconv.Itoa(started.OSPID)); err != nil {
-		t.Fatalf("expected a real OS process at pid %d: %v", started.OSPID, err)
+	// not a mock).
+	if !processAlive(started.OSPID) {
+		t.Fatalf("expected a real OS process at pid %d", started.OSPID)
 	}
 
 	var stdout string
@@ -325,7 +327,7 @@ func TestE2E_ProcessLifecycleOverRealOSProcess(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if stdout != "line-1\nline-2\nline-3\n" {
+	if normalizeEOL(stdout) != "line-1\nline-2\nline-3\n" {
 		t.Fatalf("accumulated stdout = %q", stdout)
 	}
 
@@ -336,7 +338,7 @@ func TestE2E_ProcessLifecycleOverRealOSProcess(t *testing.T) {
 	}
 
 	// Real process really is gone now.
-	if _, err := os.Stat("/proc/" + strconv.Itoa(started.OSPID)); err == nil {
+	if processAlive(started.OSPID) {
 		t.Fatalf("expected pid %d to be gone after exit", started.OSPID)
 	}
 }
@@ -345,7 +347,7 @@ func TestE2E_ProcessTerminateKillsRealProcessTree(t *testing.T) {
 	h := newHarness(t)
 
 	var started agent.ProcessStartResult
-	h.callTool(t, "process_start", map[string]any{"device_id": "e2e-device", "command": "sleep 30"}, &started)
+	h.callTool(t, "process_start", map[string]any{"device_id": "e2e-device", "command": cmdSleep(30)}, &started)
 
 	var termRes agent.ProcessTerminateResult
 	h.callTool(t, "process_terminate", map[string]any{"device_id": "e2e-device", "process_id": started.ProcessID, "grace_ms": 500}, &termRes)
@@ -355,7 +357,7 @@ func TestE2E_ProcessTerminateKillsRealProcessTree(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat("/proc/" + strconv.Itoa(started.OSPID)); err != nil {
+		if !processAlive(started.OSPID) {
 			return // gone, as expected
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -433,7 +435,7 @@ func TestE2E_ProcessSurvivesGatewayRestart(t *testing.T) {
 
 	session1 := mcpSession(t, "http://"+gw.addr+"/mcp")
 	var started agent.ProcessStartResult
-	callToolOn(t, session1, "process_start", map[string]any{"device_id": deviceID, "command": "sleep 2; echo survived-restart"}, &started)
+	callToolOn(t, session1, "process_start", map[string]any{"device_id": deviceID, "command": cmdSleepThenEcho(2000, "survived-restart")}, &started)
 	if started.ProcessID == "" || started.OSPID == 0 {
 		t.Fatalf("started = %+v", started)
 	}
@@ -443,8 +445,8 @@ func TestE2E_ProcessSurvivesGatewayRestart(t *testing.T) {
 
 	// The real OS process kept running the whole time — the Agent
 	// process itself was never restarted, only the Gateway.
-	if _, err := os.Stat("/proc/" + strconv.Itoa(started.OSPID)); err != nil {
-		t.Fatalf("expected pid %d to still be running across the Gateway restart: %v", started.OSPID, err)
+	if !processAlive(started.OSPID) {
+		t.Fatalf("expected pid %d to still be running across the Gateway restart", started.OSPID)
 	}
 
 	session2 := mcpSession(t, "http://"+gw.addr+"/mcp")
@@ -459,7 +461,7 @@ func TestE2E_ProcessSurvivesGatewayRestart(t *testing.T) {
 		"device_id": deviceID, "process_id": started.ProcessID,
 		"stdout_offset": int64(0), "stderr_offset": int64(0), "max_bytes": 4096,
 	}, &readRes)
-	if readRes.Stdout != "survived-restart\n" {
+	if normalizeEOL(readRes.Stdout) != "survived-restart\n" {
 		t.Fatalf("stdout = %q", readRes.Stdout)
 	}
 }
@@ -470,12 +472,13 @@ func TestE2E_ProcessSurvivesGatewayRestart(t *testing.T) {
 // SIGTERM handling and shutdown wiring is what gets verified: stopping
 // the Agent service terminates every process tree it started.
 func TestE2E_AgentGracefulShutdownTerminatesProcessTree(t *testing.T) {
+	skipGracefulShutdown(t)
 	const deviceID = "shutdown-device"
 	const deviceSecret = "shutdown-secret"
 
 	gw := startRestartableGateway(t, "127.0.0.1:0", deviceID, deviceSecret)
 
-	binPath := filepath.Join(t.TempDir(), "command-relay-agent")
+	binPath := filepath.Join(t.TempDir(), "command-relay-agent"+exeSuffix)
 	build := exec.Command("go", "build", "-o", binPath, "command-relay-mcp/agent/cmd")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build agent/cmd: %v\n%s", err, out)
@@ -502,15 +505,15 @@ func TestE2E_AgentGracefulShutdownTerminatesProcessTree(t *testing.T) {
 
 	session := mcpSession(t, "http://"+gw.addr+"/mcp")
 	var started agent.ProcessStartResult
-	callToolOn(t, session, "process_start", map[string]any{"device_id": deviceID, "command": "sleep 30"}, &started)
+	callToolOn(t, session, "process_start", map[string]any{"device_id": deviceID, "command": cmdSleep(30)}, &started)
 	if started.OSPID == 0 {
 		t.Fatalf("started = %+v", started)
 	}
-	if _, err := os.Stat("/proc/" + strconv.Itoa(started.OSPID)); err != nil {
-		t.Fatalf("expected the real child process %d to be running: %v", started.OSPID, err)
+	if !processAlive(started.OSPID) {
+		t.Fatalf("expected the real child process %d to be running", started.OSPID)
 	}
 
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+	if err := gracefulStopAgent(cmd.Process); err != nil {
 		t.Fatalf("signal agent process: %v", err)
 	}
 
@@ -525,7 +528,7 @@ func TestE2E_AgentGracefulShutdownTerminatesProcessTree(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		if _, err := os.Stat("/proc/" + strconv.Itoa(started.OSPID)); err != nil {
+		if !processAlive(started.OSPID) {
 			return // gone, as required by the kill boundary
 		}
 		if time.Now().After(deadline) {
@@ -582,6 +585,7 @@ func TestE2E_FilesystemToolsRoundTrip(t *testing.T) {
 // denies a write outside its scratch directory and denies network access,
 // driven end to end over MCP against a real sandboxed OS process.
 func TestE2E_CommandReadSandboxDeniesWriteAndNetwork(t *testing.T) {
+	requireSandbox(t)
 	h := newHarness(t)
 
 	// h.callTool fails the test on any tool error, so the "unsupported"

@@ -19,8 +19,8 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 
 - **Git:** `git_status`, `git_diff`, `git_log` read a working tree at a supplied repository path. Status disables optional index locks; diff disables external diff and text conversion.
 - **Docker:** `docker_ps`, `docker_inspect`, `docker_logs` list containers, show selected state and image fields, or read a bounded log tail. Container logs are limited to 500 lines and at most the last seven days.
-- **systemd:** `systemd_status`, `systemd_units`, `journal_query` inspect the current user's services and unit logs. Journal reads are limited to 500 lines and the last 30 days.
-- **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server.
+- **systemd:** `systemd_status`, `systemd_units`, `journal_query` inspect the current user's services and unit logs. Journal reads are limited to 500 lines and the last 30 days. On a Windows Agent the same tools read the Service Control Manager (`systemd_status`, `systemd_units`) and the System and Application event logs (`journal_query`, matching events whose provider or event data names the service).
+- **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. They return an unsupported error on a Windows Agent.
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
@@ -43,7 +43,11 @@ See the [Releases](../../releases) page for versioned tags.
 
 ### Agent
 
-Download the `command-relay-agent` binary for your architecture from the [Releases](../../releases) page (Linux only — Landlock-based sandboxing for `command_read` is Linux-specific), then run it as a **user** `systemd` service using [`deploy/systemd/command-relay-agent.service`](deploy/systemd/command-relay-agent.service) — the sandbox creates its own unprivileged user/network namespaces at runtime, so no elevated systemd identity (`DynamicUser`, root) is needed:
+The Agent runs on Linux (amd64, arm64) and Windows (amd64). Sandboxed `command_read` is Linux-only (Landlock); on Windows `command_read` returns an unsupported error and the Agent never falls back to running it unsandboxed.
+
+#### Linux
+
+Download the `command-relay-agent` binary for your architecture from the [Releases](../../releases) page, then run it as a **user** `systemd` service using [`deploy/systemd/command-relay-agent.service`](deploy/systemd/command-relay-agent.service) — the sandbox creates its own unprivileged user/network namespaces at runtime, so no elevated systemd identity (`DynamicUser`, root) is needed:
 
 ```bash
 sudo cp command-relay-agent /usr/local/bin/
@@ -55,6 +59,36 @@ systemctl --user enable --now command-relay-agent
 ```
 
 Auto-update is enabled by default (set `AUTO_UPDATE_ENABLED=false` to disable it). When it runs, the Agent replaces its own running binary file with the new one. If the binary lives in a root-owned path that the unprivileged user cannot write to, such as the `sudo cp ... /usr/local/bin/` above, the replacement fails, is only logged, and auto-update does not work. To use auto-update, place the binary somewhere the user running the Agent can write (for example `~/.local/bin/command-relay-agent`) and override `ExecStart` to that path with `systemctl --user edit`.
+
+#### Windows
+
+Download `command-relay-agent_Windows_x86_64.zip` from the [Releases](../../releases) page. The binary is not code-signed, so SmartScreen or Defender may warn about it. Open an elevated (Administrator) PowerShell in the folder with `command-relay-agent.exe`, set the Agent settings, and install the service. The binary installs and runs itself as the service; no wrapper is needed:
+
+```powershell
+$env:DEVICE_ID = "my-pc"
+$env:DEVICE_SECRET = "secret"
+$env:GATEWAY_URL = "wss://gateway.example.com/agent/ws"
+.\command-relay-agent.exe install            # LocalSystem (default)
+.\command-relay-agent.exe start
+```
+
+`install` copies the executable to its install directory, stores the Agent settings (`DEVICE_ID`, `DEVICE_SECRET`, `GATEWAY_URL` are required; the other variables listed in [AGENTS.md](AGENTS.md) are copied when set) as the service's environment, and configures restart after 5 seconds on failure. Other subcommands: `uninstall` (keeps the data directory), `start`, `stop`, `status`, and `run` to run in the foreground for debugging.
+
+Pick the service account at install time:
+
+| `--account` | Runs as | Install and data directories | Notes |
+|---|---|---|---|
+| `system` (default) | `LocalSystem` | `%ProgramFiles%\command-relay-agent\`, `%ProgramData%\command-relay-agent\` | Simplest, no password. Highest privilege; the user's `gh` login, git config and SSH keys are not visible because the home directory is the system profile. |
+| `user` | The user running `install` | `%LOCALAPPDATA%\command-relay-agent\bin`, `...\data` | Sees that user's `gh` login, git config and SSH keys, like the Linux user service. Pass the password through an environment variable: `$env:RELAY_PASSWORD = "..."; .\command-relay-agent.exe install --account user --password-env RELAY_PASSWORD`. `install` grants the "Log on as a service" right. After a password change, run `uninstall` and `install` again. |
+
+Things to know:
+
+- The default shell is PowerShell 7 (`pwsh`) when it is on `PATH`, otherwise Windows PowerShell 5.1, with UTF-8 console output. `DEFAULT_SHELL` overrides it and accepts quotes for paths with spaces, for example `"C:\Program Files\PowerShell\7\pwsh.exe"`.
+- Every process the Agent starts runs in a Job Object that is killed when the Agent exits, so a stopped or crashed Agent leaves no process trees behind. `process_terminate` first sends Ctrl+Break, which only reaches console applications sharing the Agent's console, then kills the whole tree; under the service there is no shared console, so the tree is killed right away.
+- A service runs in session 0, so GUI applications started through the Agent do not appear on the desktop.
+- The service log is written to `LOG_FILE_PATH` (`agent.log` in the data directory, one rotated generation). `LOG_FILE_PATH` also works on Linux; empty means stderr.
+- The service environment, including `DEVICE_SECRET`, is stored in the service's registry key, which local users can read. Treat the secret as visible to local users of that machine.
+- Auto-update is enabled by default for the service. The updater needs the right to stop and start the service; a `user` account that is not a local administrator usually lacks it, so the update then fails without changing anything and is logged. The update log is `command-relay-agent.exe.update.log` next to the installed binary. A failed update restores the previous binary.
 
 ## 🔧 Development
 
