@@ -1,13 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -254,26 +258,31 @@ func TestUpload_RejectsOversizedChunk(t *testing.T) {
 	wantRPCError(t, rpcErr, proto.ErrInvalidRequest, "chunk of 2097153 bytes exceeds the 2097152 byte limit")
 }
 
-func TestUpload_SweepsOnlyIdleUploadTempFiles(t *testing.T) {
+func ageFile(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	mtime := time.Now().Add(-age)
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFile(t *testing.T, path, content string, age time.Duration) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ageFile(t, path, age)
+}
+
+func TestUpload_SweepsOnlyIdleUploadTempFilesTheAgentCreated(t *testing.T) {
 	h := &FileHandlers{}
 	dir := t.TempDir()
-	old := time.Now().Add(-25 * time.Hour)
-	young := time.Now().Add(-23 * time.Hour)
-	files := map[string]time.Time{
-		".a.upload-stale":    old,
-		".b.upload-fresh":    young,
-		"plain-old-file.txt": old,
-		".c.tmp-0123":        old,
-	}
-	for name, mtime := range files {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, mtime, mtime); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mustUpload(t, h, chunk(filepath.Join(dir, "a"), "stale", 0, "x", false))
+	mustUpload(t, h, chunk(filepath.Join(dir, "b"), "fresh", 0, "x", false))
+	ageFile(t, filepath.Join(dir, ".a.upload-stale"), 25*time.Hour)
+	ageFile(t, filepath.Join(dir, ".b.upload-fresh"), 23*time.Hour)
+	writeFile(t, filepath.Join(dir, "plain-old-file.txt"), "x", 25*time.Hour)
+	writeFile(t, filepath.Join(dir, ".c.tmp-0123"), "x", 25*time.Hour)
 
 	mustUpload(t, h, state(filepath.Join(dir, "dest"), "trigger"))
 
@@ -285,17 +294,101 @@ func TestUpload_SweepsOnlyIdleUploadTempFiles(t *testing.T) {
 	}
 }
 
+func TestUpload_SweepNeverDeletesLookalikeFileTheAgentDidNotCreate(t *testing.T) {
+	h := &FileHandlers{}
+	dir := t.TempDir()
+	lookalike := filepath.Join(dir, ".notes.upload-2024")
+	writeFile(t, lookalike, "my backup", 25*time.Hour)
+
+	mustUpload(t, h, chunk(filepath.Join(dir, "notes"), "mine", 0, "new", true))
+	mustUpload(t, h, state(filepath.Join(dir, "notes"), "2024"))
+	mustUpload(t, h, state(filepath.Join(dir, "other"), "trigger"))
+
+	if got := readString(t, lookalike); got != "my backup" {
+		t.Fatalf("lookalike = %q, want it untouched", got)
+	}
+}
+
+func TestUpload_SweepLogsEachDeletedFile(t *testing.T) {
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	h := &FileHandlers{}
+	dir := t.TempDir()
+	mustUpload(t, h, chunk(filepath.Join(dir, "a"), "stale", 0, "x", false))
+	temp := filepath.Join(dir, ".a.upload-stale")
+	ageFile(t, temp, 25*time.Hour)
+
+	mustUpload(t, h, state(filepath.Join(dir, "dest"), "trigger"))
+
+	if want := "agent: swept idle upload temp file " + strconv.Quote(temp); !strings.Contains(logBuf.String(), want) {
+		t.Fatalf("log = %q, want it to contain %q", logBuf.String(), want)
+	}
+}
+
+func TestUpload_SweepSweepsOnlyUploadsResumedByThisInstanceAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "a")
+	mustUpload(t, &FileHandlers{}, chunk(dest, "orphan", 0, "xy", false))
+	temp := filepath.Join(dir, ".a.upload-orphan")
+	ageFile(t, temp, 25*time.Hour)
+
+	restarted := &FileHandlers{}
+	mustUpload(t, restarted, state(dest, "orphan"))
+	mustUpload(t, restarted, state(filepath.Join(dir, "other"), "trigger"))
+	if _, err := os.Lstat(temp); err != nil {
+		t.Fatalf("an upload this instance never resumed was swept: %v", err)
+	}
+
+	mustUpload(t, restarted, chunk(dest, "orphan", 2, "z", false))
+	ageFile(t, temp, 25*time.Hour)
+	mustUpload(t, restarted, state(filepath.Join(dir, "other"), "trigger"))
+	if _, err := os.Lstat(temp); !os.IsNotExist(err) {
+		t.Fatalf("a resumed idle upload was not swept: %v", err)
+	}
+}
+
+func TestUpload_RegistryTracksOnlyLiveAgentUploads(t *testing.T) {
+	h := &FileHandlers{}
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "a")
+
+	mustUpload(t, h, state(dest, "q"))
+	if got := h.registeredUploadTemps(dir); len(got) != 0 {
+		t.Fatalf("a state query registered %v", got)
+	}
+	if _, rpcErr := upload(t, h, chunk(dest, "q", 5, "x", false)); rpcErr == nil {
+		t.Fatal("an upload of an unknown id at offset 5 was accepted")
+	}
+	if got := h.registeredUploadTemps(dir); len(got) != 0 {
+		t.Fatalf("a rejected call registered %v", got)
+	}
+
+	mustUpload(t, h, chunk(dest, "q", 0, "x", false))
+	if got, want := h.registeredUploadTemps(dir), []string{filepath.Join(dir, ".a.upload-q")}; !slices.Equal(got, want) {
+		t.Fatalf("registered = %v, want %v", got, want)
+	}
+	mustUpload(t, h, chunk(dest, "q", 1, "y", true))
+	if got := h.registeredUploadTemps(dir); len(got) != 0 {
+		t.Fatalf("a committed upload stayed registered: %v", got)
+	}
+
+	mustUpload(t, h, chunk(dest, "gone", 0, "x", false))
+	if err := os.Remove(filepath.Join(dir, ".a.upload-gone")); err != nil {
+		t.Fatal(err)
+	}
+	mustUpload(t, h, state(filepath.Join(dir, "other"), "trigger"))
+	if got := h.registeredUploadTemps(dir); len(got) != 0 {
+		t.Fatalf("a vanished temp file stayed registered: %v", got)
+	}
+}
+
 func TestUpload_SweepSkipsTempFileInUse(t *testing.T) {
 	h := &FileHandlers{}
 	dir := t.TempDir()
 	stale := filepath.Join(dir, ".busy.upload-id")
-	if err := os.WriteFile(stale, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-25 * time.Hour)
-	if err := os.Chtimes(stale, old, old); err != nil {
-		t.Fatal(err)
-	}
+	mustUpload(t, h, chunk(filepath.Join(dir, "busy"), "id", 0, "x", false))
+	ageFile(t, stale, 25*time.Hour)
 	unlock := h.lockUpload(stale)
 	h.sweepUploads(dir)
 	unlock()

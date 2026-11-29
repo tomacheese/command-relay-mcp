@@ -93,6 +93,7 @@ func TestUpload_SweepIgnoresSymlinks(t *testing.T) {
 	if err := os.Chtimes(victim, old, old); err != nil {
 		t.Fatal(err)
 	}
+	h.registerUploadTemp(link)
 
 	mustUpload(t, h, state(filepath.Join(dir, "dest"), "trigger"))
 
