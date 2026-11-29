@@ -25,6 +25,14 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
+## Long-running commands
+
+A synchronous `command_exec` holds the MCP request open until the command exits or `timeout_ms` elapses. For commands that outlast the request lifetime, call `command_exec` with `async: true`: it returns immediately with `process_id` and `execution_id`, and `timeout_ms` does not apply. `command_read` does not support `async`.
+
+Poll `execution_get` with `include_output: true` to follow the command. Its `process` block reports `state` (`running`, `exited`, or `unavailable` once the Agent no longer holds the process) and `exit_code`, and returns `stdout`/`stderr` from `stdout_offset`/`stderr_offset` (default 0), at most `max_bytes` each. Pass the returned `next_stdout_offset`/`next_stderr_offset` back on the next call and no byte is delivered twice. `stdout_dropped_bytes`/`stderr_dropped_bytes` count bytes that were already evicted from the Agent's output buffer (`STDOUT_BUFFER_BYTES`/`STDERR_BUFFER_BYTES`) before they were read. The command is finished and fully read when `state` is `exited` and `has_more_output` is `false`.
+
+Output stays readable for `FINISHED_PROCESS_TTL` after the process exits, and the history row for `HISTORY_RETENTION` after it started; both are reported as `output_retention_seconds` and `history_retention_seconds` in the async start result and the `process` block. Use a Gateway and Agent of the same version: an Agent that predates this feature ignores `async` and runs the command synchronously.
+
 ## 🚀 Installation
 
 ### Gateway

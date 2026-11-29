@@ -184,6 +184,10 @@ func (m *Manager) Start(opts backend.StartOptions) (*ProcessRecord, error) {
 	return rec, nil
 }
 
+// FinishedTTL is how long a finished process's runtime state, including
+// its output buffers, is kept before the GC discards it.
+func (m *Manager) FinishedTTL() time.Duration { return m.finishedTTL }
+
 func (m *Manager) Get(id string) (*ProcessRecord, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

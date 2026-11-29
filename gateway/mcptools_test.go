@@ -311,6 +311,8 @@ func TestNewMCPMux_UnrelatedPathGets404(t *testing.T) {
 type testDialedDevice struct {
 	ws                  *websocket.Conn
 	lastClientContextID string
+	lastCommandParams   json.RawMessage
+	lastExecGetParams   json.RawMessage
 }
 
 func newTestDialedDevice(t *testing.T, wsURL, deviceID string) *testDialedDevice {
@@ -349,7 +351,11 @@ func (d *testDialedDevice) serve() {
 			}
 			json.Unmarshal(req.Params, &p)
 			d.lastClientContextID = p.ClientContextID
+			d.lastCommandParams = req.Params
 			resp.Result = json.RawMessage(`{"process_id":"p1","os_pid":1,"stdout":"","stderr":"","exit_code":0,"timed_out":false}`)
+		case proto.MethodExecutionGet:
+			d.lastExecGetParams = req.Params
+			resp.Result = json.RawMessage(`{"execution":{},"process":{"state":"running","exit_code":null,"stdout":"ab","stderr":"","next_stdout_offset":5,"next_stderr_offset":0,"stdout_dropped_bytes":3,"stderr_dropped_bytes":0,"has_more_output":false}}`)
 		case proto.MethodReadQuery:
 			resp.Result = json.RawMessage(`{"stdout":"read query result","exit_code":0}`)
 		case proto.MethodFileWrite:

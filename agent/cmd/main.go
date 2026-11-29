@@ -107,7 +107,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 
 	cmdHandlers := agent.NewCommandHandlers(mgr, sandboxMgr, hist, cfg.DeviceID, 30_000)
 	procHandlers := agent.NewProcessHandlers(mgr, sandboxMgr, hist, cfg.DeviceID)
-	execHandlers := agent.NewExecutionHandlers(hist)
+	execHandlers := agent.NewExecutionHandlers(mgr, sandboxMgr, hist)
 	fileHandlers := agent.NewFileHandlers()
 	readQueryHandlers := agent.NewReadQueryHandlers()
 
