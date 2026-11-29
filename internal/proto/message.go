@@ -91,6 +91,13 @@ type Capabilities struct {
 	CommandExec bool `json:"command_exec"`
 	Process     bool `json:"process"`
 	Filesystem  bool `json:"filesystem"`
+	// Docker and Tmux are nil when the Agent does not report them, so
+	// older Agents are not mistaken for ones that lack the tools.
+	Docker *bool `json:"docker,omitempty"`
+	Tmux   *bool `json:"tmux,omitempty"`
+	// SandboxUnavailableReason is set only when CommandRead is false and
+	// the Agent knows why.
+	SandboxUnavailableReason string `json:"sandbox_unavailable_reason,omitempty"`
 }
 
 // Hello is the first message an Agent sends after connecting.

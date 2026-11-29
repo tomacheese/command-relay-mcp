@@ -41,6 +41,26 @@ docker run -p 8080:8080 -p 8081:8081 \
 
 See the [Releases](../../releases) page for versioned tags.
 
+#### Known devices
+
+`devices_list` returns every device the Gateway has seen, not only the connected ones. Each entry has `device_id`, `os`, `arch`, `connected`, `agent_version` and `capabilities`; a device that is offline also has `last_seen_at` (RFC 3339, UTC), the time it last connected or disconnected.
+
+- `capabilities.sandbox` is `{"supported": true}` when `command_read` works on that device, or `{"supported": false, "reason": "..."}` when it does not and the Agent knows why.
+- `capabilities.docker` and `capabilities.tmux` report whether the binary is on the Agent's `PATH`. They are omitted when the Agent does not report them (older Agents), so an omitted value means unknown, not unavailable.
+- For an offline device, `capabilities` and `agent_version` come from its last connection and may be stale.
+
+By default the list of known devices lives in memory, so a Gateway restart forgets offline devices. Set `DEVICE_REGISTRY_PATH` to a file path to keep it across restarts; in Docker, mount a volume for that path:
+
+```bash
+docker run -p 8080:8080 -p 8081:8081 \
+  -e AGENT_SHARED_SECRET=secret \
+  -e DEVICE_REGISTRY_PATH=/data/devices.json \
+  -v relay-data:/data \
+  ghcr.io/tomacheese/command-relay-mcp:latest
+```
+
+The file holds device metadata only, never `AGENT_SHARED_SECRET` or any device secret. The Gateway refuses to start if the file exists but cannot be parsed, or if its directory is not writable. Because `/mcp` has no authentication, anyone who can reach it can also see offline devices and Agent versions.
+
 ### Agent
 
 The Agent runs on Linux (amd64, arm64) and Windows (amd64). Sandboxed `command_read` is Linux-only (Landlock); on Windows `command_read` returns an unsupported error and the Agent never falls back to running it unsandboxed.
