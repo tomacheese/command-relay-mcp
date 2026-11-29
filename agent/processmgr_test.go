@@ -1,3 +1,7 @@
+//go:build !windows
+
+// These tests drive POSIX shell commands (bash, sleep, signals); the Windows backend is covered by internal/backend tests and the e2e suite.
+
 package agent
 
 import (

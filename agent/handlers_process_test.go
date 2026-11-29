@@ -1,3 +1,7 @@
+//go:build !windows
+
+// These tests drive POSIX shell commands (bash, sleep, signals); the Windows backend is covered by internal/backend tests and the e2e suite.
+
 package agent
 
 import (
@@ -401,15 +405,6 @@ func TestProcessHandlers_TracksProcessStartedUnderSandboxManager(t *testing.T) {
 	if waitResultAny.(ProcessWaitResult).TimedOut {
 		t.Fatal("expected process to have exited after Terminate")
 	}
-}
-
-func mustMarshal(t *testing.T, v any) json.RawMessage {
-	t.Helper()
-	data, err := json.Marshal(v)
-	if err != nil {
-		t.Fatalf("Marshal: %v", err)
-	}
-	return data
 }
 
 // TestProcessRead_ClampsMaxBytesToServerCap verifies that process.read's

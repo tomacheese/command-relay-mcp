@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"command-relay-mcp/internal/proto"
@@ -353,17 +352,7 @@ func runReadQueryCommand(parent context.Context, query readQueryCommand) (ReadQu
 	if query.dir != "" {
 		cmd.Dir = query.dir
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return os.ErrProcessDone
-		}
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
+	configureReadQueryCommand(cmd)
 	cmd.WaitDelay = time.Second
 	stdout := &limitedOutput{limit: proto.MaxCommandOutputBytes}
 	stderr := &limitedOutput{limit: proto.MaxCommandOutputBytes}
