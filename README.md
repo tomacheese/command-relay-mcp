@@ -39,6 +39,14 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 
 `file_write` in the default truncate mode replaces a regular file atomically: it writes a synced temporary file next to the target and renames it into place, so a failed write leaves the previous content. The directory must be writable, the target keeps its permission bits but not its owner, and a killed Agent can leave a `.<name>.tmp-*` file behind. `expected_sha256` (hex digest of the decoded content) makes the write fail with `checksum_mismatch`, leaving the target unchanged, when the written content differs. Append mode and non-regular targets such as `/dev/null` are written in place.
 
+## Long-running commands
+
+A synchronous `command_exec` holds the MCP request open until the command exits or `timeout_ms` elapses. For commands that outlast the request lifetime, call `command_exec` with `async: true`: it returns immediately with `process_id` and `execution_id`, and `timeout_ms` does not apply. `command_read` does not support `async`.
+
+Poll `execution_get` with `include_output: true` to follow the command. Its `process` block reports `state` (`running`, `exited`, or `unavailable` once the Agent no longer holds the process) and `exit_code`, and returns `stdout`/`stderr` from `stdout_offset`/`stderr_offset` (default 0), at most `max_bytes` each. Pass the returned `next_stdout_offset`/`next_stderr_offset` back on the next call and no byte is delivered twice. `stdout_dropped_bytes`/`stderr_dropped_bytes` count bytes that were already evicted from the Agent's output buffer (`STDOUT_BUFFER_BYTES`/`STDERR_BUFFER_BYTES`) before they were read. The command is finished and fully read when `state` is `exited` and `has_more_output` is `false`.
+
+Output stays readable for `FINISHED_PROCESS_TTL` after the process exits, and the history row for `HISTORY_RETENTION` after it started; both are reported as `output_retention_seconds` and `history_retention_seconds` in the async start result and the `process` block. Use a Gateway and Agent of the same version: an Agent that predates this feature ignores `async` and runs the command synchronously.
+
 ## 🚀 Installation
 
 ### Gateway
@@ -54,6 +62,26 @@ docker run -p 8080:8080 -p 8081:8081 \
 ```
 
 See the [Releases](../../releases) page for versioned tags.
+
+#### Known devices
+
+`devices_list` returns every device the Gateway has seen, not only the connected ones. Each entry has `device_id`, `os`, `arch`, `connected`, `agent_version` and `capabilities`; a device that is offline also has `last_seen_at` (RFC 3339, UTC), the time it last connected or disconnected.
+
+- `capabilities.sandbox` is `{"supported": true}` when `command_read` works on that device, or `{"supported": false, "reason": "..."}` when it does not and the Agent knows why.
+- `capabilities.docker` and `capabilities.tmux` report whether the binary is on the Agent's `PATH`. They are omitted when the Agent does not report them (older Agents), so an omitted value means unknown, not unavailable.
+- For an offline device, `capabilities` and `agent_version` come from its last connection and may be stale.
+
+By default the list of known devices lives in memory, so a Gateway restart forgets offline devices. Set `DEVICE_REGISTRY_PATH` to a file path to keep it across restarts; in Docker, mount a volume for that path:
+
+```bash
+docker run -p 8080:8080 -p 8081:8081 \
+  -e AGENT_SHARED_SECRET=secret \
+  -e DEVICE_REGISTRY_PATH=/data/devices.json \
+  -v relay-data:/data \
+  ghcr.io/tomacheese/command-relay-mcp:latest
+```
+
+The file holds device metadata only, never `AGENT_SHARED_SECRET` or any device secret. The Gateway refuses to start if the file exists but cannot be parsed, or if its directory is not writable. Because `/mcp` has no authentication, anyone who can reach it can also see offline devices and Agent versions.
 
 ### Agent
 

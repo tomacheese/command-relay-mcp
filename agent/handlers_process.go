@@ -38,6 +38,8 @@ type ProcessReadResult struct {
 	NextStderrOffset      int64  `json:"next_stderr_offset"`
 	StdoutTruncatedBefore bool   `json:"stdout_truncated_before"`
 	StderrTruncatedBefore bool   `json:"stderr_truncated_before"`
+	StdoutDroppedBytes    int64  `json:"stdout_dropped_bytes"`
+	StderrDroppedBytes    int64  `json:"stderr_dropped_bytes"`
 	ExitCode              *int   `json:"exit_code"`
 }
 
@@ -98,20 +100,24 @@ func notFound(msg string) *proto.RPCError {
 	return &proto.RPCError{Code: proto.ErrProcessNotFound, Message: msg}
 }
 
-// find looks up id across every Manager this Agent runs processes under.
-// A command_read call that times out leaves its process running under
-// sandboxMgr, not mgr, but it must still stay trackable via
-// process_read/write/wait/terminate/list afterward.
-func (h *ProcessHandlers) find(id string) (rec *ProcessRecord, mgr *Manager, ok bool) {
-	if rec, ok := h.mgr.Get(id); ok {
-		return rec, h.mgr, true
+// findProcess looks up id across every Manager this Agent runs processes
+// under. A command_read call that times out leaves its process running
+// under sandboxMgr, not mgr, but it must still stay trackable via
+// process_read/write/wait/terminate/list and execution_get afterward.
+func findProcess(mgr, sandboxMgr *Manager, id string) (rec *ProcessRecord, owner *Manager, ok bool) {
+	if rec, ok := mgr.Get(id); ok {
+		return rec, mgr, true
 	}
-	if h.sandboxMgr != nil {
-		if rec, ok := h.sandboxMgr.Get(id); ok {
-			return rec, h.sandboxMgr, true
+	if sandboxMgr != nil {
+		if rec, ok := sandboxMgr.Get(id); ok {
+			return rec, sandboxMgr, true
 		}
 	}
 	return nil, nil, false
+}
+
+func (h *ProcessHandlers) find(id string) (rec *ProcessRecord, mgr *Manager, ok bool) {
+	return findProcess(h.mgr, h.sandboxMgr, id)
 }
 
 // Start implements process.start.
@@ -163,12 +169,13 @@ func (h *ProcessHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 		return nil, notFound("process_id not found: " + p.ProcessID)
 	}
 	maxBytes := clampMaxBytes(p.MaxBytes)
-	stdout, nextOut, truncOut := rec.Stdout.ReadFrom(p.StdoutOffset, maxBytes)
-	stderr, nextErr, truncErr := rec.Stderr.ReadFrom(p.StderrOffset, maxBytes)
+	stdout, nextOut, droppedOut := rec.Stdout.ReadFrom(p.StdoutOffset, maxBytes)
+	stderr, nextErr, droppedErr := rec.Stderr.ReadFrom(p.StderrOffset, maxBytes)
 	return ProcessReadResult{
 		Stdout: string(stdout), Stderr: string(stderr),
 		NextStdoutOffset: nextOut, NextStderrOffset: nextErr,
-		StdoutTruncatedBefore: truncOut, StderrTruncatedBefore: truncErr,
+		StdoutTruncatedBefore: droppedOut > 0, StderrTruncatedBefore: droppedErr > 0,
+		StdoutDroppedBytes: droppedOut, StderrDroppedBytes: droppedErr,
 		ExitCode: rec.ExitCode(),
 	}, nil
 }

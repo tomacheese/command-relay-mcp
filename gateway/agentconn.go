@@ -28,6 +28,7 @@ var pingTimeout = 10 * time.Second
 type AgentConn struct {
 	deviceID     string
 	os, arch     string
+	agentVersion string
 	capabilities proto.Capabilities
 
 	ws      *websocket.Conn
@@ -40,7 +41,7 @@ type AgentConn struct {
 
 func newAgentConn(ws *websocket.Conn, hello proto.Hello) *AgentConn {
 	return &AgentConn{
-		deviceID: hello.DeviceID, os: hello.OS, arch: hello.Arch, capabilities: hello.Capabilities,
+		deviceID: hello.DeviceID, os: hello.OS, arch: hello.Arch, agentVersion: hello.AgentVersion, capabilities: hello.Capabilities,
 		ws: ws, pending: make(map[string]chan *proto.Response), closed: make(chan struct{}),
 	}
 }

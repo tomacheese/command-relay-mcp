@@ -20,17 +20,21 @@ type CommandExecParams struct {
 	TimeoutMs       int               `json:"timeout_ms,omitempty"`
 	ClientContextID string            `json:"client_context_id,omitempty"`
 	ClientSubject   string            `json:"client_subject,omitempty"`
+	// Async is honored by command.exec only: the call returns right after
+	// the process starts and TimeoutMs does not apply. command.read rejects it.
+	Async bool `json:"async,omitempty"`
 }
 
 // CommandExecResult covers both response shapes: timed_out=false and
 // timed_out=true use the same struct.
 type CommandExecResult struct {
-	ProcessID string `json:"process_id"`
-	OSPID     int    `json:"os_pid"`
-	Stdout    string `json:"stdout"`
-	Stderr    string `json:"stderr"`
-	ExitCode  *int   `json:"exit_code"`
-	TimedOut  bool   `json:"timed_out"`
+	ExecutionID string `json:"execution_id,omitempty"`
+	ProcessID   string `json:"process_id"`
+	OSPID       int    `json:"os_pid"`
+	Stdout      string `json:"stdout"`
+	Stderr      string `json:"stderr"`
+	ExitCode    *int   `json:"exit_code"`
+	TimedOut    bool   `json:"timed_out"`
 	// SandboxViolation is set only by command.read: a non-zero exit from
 	// a command that ran inside the read-only sandbox means the sandbox
 	// denied a mutation attempt exactly as intended, which is still an
@@ -45,6 +49,16 @@ type CommandExecResult struct {
 	// the cap was discarded.
 	StdoutTruncated bool `json:"stdout_truncated,omitempty"`
 	StderrTruncated bool `json:"stderr_truncated,omitempty"`
+	// StdoutDroppedBytes/StderrDroppedBytes count only the bytes the ring
+	// buffer evicted, which can no longer be recovered by any later read.
+	StdoutDroppedBytes int64 `json:"stdout_dropped_bytes,omitempty"`
+	StderrDroppedBytes int64 `json:"stderr_dropped_bytes,omitempty"`
+	// Async marks a start that returned before the process exited; the
+	// retention fields tell the caller how long its output and history row
+	// stay readable. They are set for async starts only.
+	Async                   bool  `json:"async,omitempty"`
+	OutputRetentionSeconds  int64 `json:"output_retention_seconds,omitempty"`
+	HistoryRetentionSeconds int64 `json:"history_retention_seconds,omitempty"`
 }
 
 const (
@@ -113,6 +127,15 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 		log.Printf("agent: history RecordStart failed for execution %s: %v", execID, err)
 	}
 
+	if p.Async {
+		h.recordEndEventually(execID, rec)
+		return CommandExecResult{
+			ExecutionID: execID, ProcessID: rec.ID, OSPID: rec.OSPID, Async: true,
+			OutputRetentionSeconds:  int64(h.mgr.FinishedTTL() / time.Second),
+			HistoryRetentionSeconds: int64(h.hist.Retention() / time.Second),
+		}, nil
+	}
+
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
 	exitCode, timedOut := rec.Wait(waitCtx)
@@ -124,24 +147,26 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 		h.recordEndEventually(execID, rec)
 	}
 
-	stdout, stdoutTruncated := readCapturedOutput(rec.Stdout)
-	stderr, stderrTruncated := readCapturedOutput(rec.Stderr)
+	stdout, stdoutTruncated, stdoutDropped := readCapturedOutput(rec.Stdout)
+	stderr, stderrTruncated, stderrDropped := readCapturedOutput(rec.Stderr)
 	return CommandExecResult{
-		ProcessID: rec.ID, OSPID: rec.OSPID,
+		ExecutionID: execID, ProcessID: rec.ID, OSPID: rec.OSPID,
 		Stdout: string(stdout), Stderr: string(stderr),
 		ExitCode: exitCode, TimedOut: timedOut,
-		StdoutTruncated: stdoutTruncated,
-		StderrTruncated: stderrTruncated,
+		StdoutTruncated:    stdoutTruncated,
+		StderrTruncated:    stderrTruncated,
+		StdoutDroppedBytes: stdoutDropped,
+		StderrDroppedBytes: stderrDropped,
 	}, nil
 }
 
 // readCapturedOutput returns the stream's output capped at
 // proto.MaxCommandOutputBytes. truncated is true when bytes were lost at
 // either end: dropped from the head by the ring buffer, or left unread
-// after the cap.
-func readCapturedOutput(rb *RingBuffer) (data []byte, truncated bool) {
-	data, next, truncatedBefore := rb.ReadFrom(0, proto.MaxCommandOutputBytes)
-	return data, truncatedBefore || next < rb.Len()
+// after the cap. dropped counts only the bytes evicted from the head.
+func readCapturedOutput(rb *RingBuffer) (data []byte, truncated bool, dropped int64) {
+	data, next, dropped := rb.ReadFrom(0, proto.MaxCommandOutputBytes)
+	return data, dropped > 0 || next < rb.Len(), dropped
 }
 
 // recordEndEventually completes execID's history row once its process
@@ -165,12 +190,15 @@ func (h *CommandHandlers) recordEndEventually(execID string, rec *ProcessRecord)
 // silently running normally when the sandbox backend is unavailable —
 // never falls back to a plain command.exec.
 func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *proto.RPCError) {
-	if h.sandboxMgr == nil {
-		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "command_read sandbox not available on this Agent"}
-	}
 	var p CommandExecParams
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: err.Error()}
+	}
+	if p.Async {
+		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "async is not supported by command.read"}
+	}
+	if h.sandboxMgr == nil {
+		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "command_read sandbox not available on this Agent"}
 	}
 	timeoutMs := clampTimeoutMs(p.TimeoutMs, h.defaultTimeoutMs)
 
@@ -212,17 +240,19 @@ func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 		return nil, &proto.RPCError{Code: proto.ErrSandboxViolation, Message: "sandbox setup failed for this call"}
 	}
 
-	stdout, stdoutTruncated := readCapturedOutput(rec.Stdout)
-	stderr, stderrTruncated := readCapturedOutput(rec.Stderr)
+	stdout, stdoutTruncated, stdoutDropped := readCapturedOutput(rec.Stdout)
+	stderr, stderrTruncated, stderrDropped := readCapturedOutput(rec.Stderr)
 	return CommandExecResult{
-		ProcessID: rec.ID, OSPID: rec.OSPID,
+		ExecutionID: execID, ProcessID: rec.ID, OSPID: rec.OSPID,
 		Stdout: string(stdout), Stderr: string(stderr),
 		ExitCode: exitCode, TimedOut: timedOut,
 		// A non-zero exit under this sandboxed run means the sandbox
 		// denied a mutation attempt exactly as intended — never true on
 		// timeout, since there is no exit code yet.
-		SandboxViolation: !timedOut && exitCode != nil && *exitCode != 0,
-		StdoutTruncated:  stdoutTruncated,
-		StderrTruncated:  stderrTruncated,
+		SandboxViolation:   !timedOut && exitCode != nil && *exitCode != 0,
+		StdoutTruncated:    stdoutTruncated,
+		StderrTruncated:    stderrTruncated,
+		StdoutDroppedBytes: stdoutDropped,
+		StderrDroppedBytes: stderrDropped,
 	}, nil
 }

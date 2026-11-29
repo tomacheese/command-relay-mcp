@@ -351,16 +351,21 @@ type testDialedDevice struct {
 	ws                  *websocket.Conn
 	lastClientContextID string
 	lastFileReadParams  json.RawMessage
+	lastCommandParams   json.RawMessage
+	lastExecGetParams   json.RawMessage
 }
 
 func newTestDialedDevice(t *testing.T, wsURL, deviceID string) *testDialedDevice {
+	return newTestDialedDeviceWithHello(t, wsURL, proto.Hello{Type: proto.TypeHello, DeviceID: deviceID, OS: "linux", Arch: "amd64"})
+}
+
+func newTestDialedDeviceWithHello(t *testing.T, wsURL string, hello proto.Hello) *testDialedDevice {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, "ws"+wsURL[len("http"):], nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	hello := proto.Hello{Type: proto.TypeHello, DeviceID: deviceID, OS: "linux", Arch: "amd64"}
 	data, _ := json.Marshal(hello)
 	if err := ws.Write(ctx, websocket.MessageText, data); err != nil {
 		t.Fatalf("write hello: %v", err)
@@ -389,7 +394,11 @@ func (d *testDialedDevice) serve() {
 			}
 			json.Unmarshal(req.Params, &p)
 			d.lastClientContextID = p.ClientContextID
+			d.lastCommandParams = req.Params
 			resp.Result = json.RawMessage(`{"process_id":"p1","os_pid":1,"stdout":"","stderr":"","exit_code":0,"timed_out":false}`)
+		case proto.MethodExecutionGet:
+			d.lastExecGetParams = req.Params
+			resp.Result = json.RawMessage(`{"execution":{},"process":{"state":"running","exit_code":null,"stdout":"ab","stderr":"","next_stdout_offset":5,"next_stderr_offset":0,"stdout_dropped_bytes":3,"stderr_dropped_bytes":0,"has_more_output":false}}`)
 		case proto.MethodReadQuery:
 			resp.Result = json.RawMessage(`{"stdout":"read query result","exit_code":0}`)
 		case proto.MethodFileWrite:
@@ -406,6 +415,161 @@ func (d *testDialedDevice) serve() {
 }
 
 func (d *testDialedDevice) Close() { d.ws.CloseNow() }
+
+// rawDevicesList calls devices_list over MCP and returns each entry as a
+// generic map, so tests can assert which JSON keys are present or absent.
+func rawDevicesList(t *testing.T, reg *Registry) []map[string]any {
+	t.Helper()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "devices_list"})
+	if err != nil || res.IsError {
+		t.Fatalf("devices_list: err=%v res=%+v", err, res)
+	}
+	var out struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := unmarshalStructured(res.StructuredContent, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return out.Devices
+}
+
+func waitForDevice(t *testing.T, reg *Registry, deviceID string, connected bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := reg.Get(deviceID); ok == connected {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("device %q never reached connected=%v", deviceID, connected)
+}
+
+// registerBareDevice registers a device without a real WebSocket. The
+// package's shortened keepalive would otherwise drop a real connection
+// under load and make "connected" assertions flaky; devices_list only
+// reads registry state, so no live transport is needed.
+func registerBareDevice(reg *Registry, hello proto.Hello) {
+	reg.Register(&AgentConn{deviceID: hello.DeviceID, os: hello.OS, arch: hello.Arch, agentVersion: hello.AgentVersion, capabilities: hello.Capabilities})
+}
+
+func TestMCPServer_DevicesListConnectedDeviceShowsVersionAndCapabilities(t *testing.T) {
+	reg := NewRegistry()
+	yes, no := true, false
+	registerBareDevice(reg, proto.Hello{
+		DeviceID: "pine", OS: "linux", Arch: "amd64", AgentVersion: "v1.2.3",
+		Capabilities: proto.Capabilities{CommandRead: true, CommandExec: true, Docker: &yes, Tmux: &no},
+	})
+
+	devices := rawDevicesList(t, reg)
+	if len(devices) != 1 {
+		t.Fatalf("devices = %+v", devices)
+	}
+	got := devices[0]
+	if got["device_id"] != "pine" || got["os"] != "linux" || got["arch"] != "amd64" || got["connected"] != true || got["agent_version"] != "v1.2.3" {
+		t.Fatalf("entry = %+v", got)
+	}
+	if _, present := got["last_seen_at"]; present {
+		t.Fatalf("connected device must not carry last_seen_at: %+v", got)
+	}
+	caps, _ := got["capabilities"].(map[string]any)
+	sandbox, _ := caps["sandbox"].(map[string]any)
+	if sandbox["supported"] != true {
+		t.Fatalf("sandbox = %+v, want supported", sandbox)
+	}
+	if _, present := sandbox["reason"]; present {
+		t.Fatalf("supported sandbox must not carry a reason: %+v", sandbox)
+	}
+	if caps["docker"] != true || caps["tmux"] != false {
+		t.Fatalf("capabilities = %+v, want docker=true tmux=false", caps)
+	}
+}
+
+func TestMCPServer_DevicesListOmitsDockerAndTmuxWhenAgentDidNotReportThem(t *testing.T) {
+	reg := NewRegistry()
+	registerBareDevice(reg, proto.Hello{DeviceID: "old-agent", OS: "linux", Arch: "amd64"})
+
+	caps, _ := rawDevicesList(t, reg)[0]["capabilities"].(map[string]any)
+	if _, present := caps["docker"]; present {
+		t.Fatalf("docker must be omitted for an Agent that did not report it: %+v", caps)
+	}
+	if _, present := caps["tmux"]; present {
+		t.Fatalf("tmux must be omitted for an Agent that did not report it: %+v", caps)
+	}
+}
+
+func TestMCPServer_DevicesListShowsSandboxUnavailableReason(t *testing.T) {
+	reg := NewRegistry()
+	registerBareDevice(reg, proto.Hello{
+		DeviceID: "win", OS: "windows", Arch: "amd64",
+		Capabilities: proto.Capabilities{SandboxUnavailableReason: "x"},
+	})
+
+	caps, _ := rawDevicesList(t, reg)[0]["capabilities"].(map[string]any)
+	sandbox, _ := caps["sandbox"].(map[string]any)
+	if sandbox["supported"] != false || sandbox["reason"] != "x" {
+		t.Fatalf("sandbox = %+v, want supported=false reason=x", sandbox)
+	}
+}
+
+func TestMCPServer_DevicesListKeepsDisconnectedDeviceWithLastSeen(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	before := time.Now().Add(-time.Second)
+	d := newTestDialedDeviceWithHello(t, wsSrv.URL, proto.Hello{
+		Type: proto.TypeHello, DeviceID: "pine", OS: "linux", Arch: "amd64", AgentVersion: "v1.2.3",
+		Capabilities: proto.Capabilities{CommandRead: true},
+	})
+	waitForDevice(t, reg, "pine", true)
+	d.Close()
+	waitForDevice(t, reg, "pine", false)
+	after := time.Now().Add(time.Second)
+
+	devices := rawDevicesList(t, reg)
+	if len(devices) != 1 {
+		t.Fatalf("devices = %+v, want the offline device kept", devices)
+	}
+	got := devices[0]
+	if got["device_id"] != "pine" || got["connected"] != false || got["agent_version"] != "v1.2.3" {
+		t.Fatalf("entry = %+v", got)
+	}
+	raw, ok := got["last_seen_at"].(string)
+	if !ok {
+		t.Fatalf("offline device must carry last_seen_at: %+v", got)
+	}
+	seen, err := time.Parse(time.RFC3339, raw)
+	if err != nil || seen.Before(before) || seen.After(after) {
+		t.Fatalf("last_seen_at = %q (err %v), want an RFC3339 time in [%v, %v]", raw, err, before, after)
+	}
+	if !strings.HasSuffix(raw, "Z") {
+		t.Fatalf("last_seen_at = %q, want UTC", raw)
+	}
+}
+
+func TestMCPServer_DevicesListIsSortedByDeviceID(t *testing.T) {
+	reg := NewRegistry()
+	for _, id := range []string{"zulu", "alpha"} {
+		registerBareDevice(reg, proto.Hello{DeviceID: id, OS: "linux", Arch: "amd64"})
+	}
+
+	devices := rawDevicesList(t, reg)
+	if len(devices) != 2 || devices[0]["device_id"] != "alpha" || devices[1]["device_id"] != "zulu" {
+		t.Fatalf("devices = %+v, want [alpha zulu]", devices)
+	}
+}
 
 // unmarshalStructured re-marshals a CallToolResult's StructuredContent
 // (typed as `any` by the SDK) into a concrete Go struct.
