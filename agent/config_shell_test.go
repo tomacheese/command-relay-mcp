@@ -46,6 +46,13 @@ func TestLoadConfig_InvalidShellFallsBackToDefault(t *testing.T) {
 	assertPlatformDefaultShell(t, LoadConfig().DefaultShell)
 }
 
+func TestLoadConfig_ReadsAutoUpdateReleasesURL(t *testing.T) {
+	t.Setenv("AUTO_UPDATE_RELEASES_URL", "http://127.0.0.1:9/latest")
+	if got := LoadConfig().AutoUpdateReleasesURL; got != "http://127.0.0.1:9/latest" {
+		t.Fatalf("AutoUpdateReleasesURL = %q", got)
+	}
+}
+
 func TestLoadConfig_ReadsLogFilePath(t *testing.T) {
 	t.Setenv("LOG_FILE_PATH", "/var/log/agent.log")
 	if got := LoadConfig().LogFilePath; got != "/var/log/agent.log" {

@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 
+	"command-relay-mcp/internal/version"
 	"command-relay-mcp/internal/winsvc"
 )
 
@@ -52,10 +53,17 @@ func RunApplyUpdate(args []string) int {
 	defer closeSCM()
 
 	log.Printf("update: replacing %s with %s", *target, *staged)
-	if err := swapBinaries(scmService{service}, *target, *staged); err != nil {
+	// This process is the new binary, so its own version is the one that failed.
+	recordFailure := func() {
+		if err := markFailedVersion(*target, version.Version); err != nil {
+			log.Printf("update: cannot record the failed version, the previous version may retry it: %v", err)
+		}
+	}
+	if err := swapBinaries(scmService{service}, *target, *staged, recordFailure); err != nil {
 		log.Printf("update: failed: %v", err)
 		return 1
 	}
+	clearFailedVersion(*target)
 	log.Printf("update: done, service %s is running the new version", *serviceName)
 	return 0
 }

@@ -28,6 +28,10 @@ type Config struct {
 	AutoUpdateInterval time.Duration
 	// LogFilePath redirects the standard logger to this file when non-empty.
 	LogFilePath string
+	// AutoUpdateReleasesURL replaces the GitHub "latest release" endpoint when
+	// non-empty. It exists so the update path can be tested against a local
+	// fixture server.
+	AutoUpdateReleasesURL string
 }
 
 // LoadConfig reads every Agent setting from the environment, applying
@@ -36,18 +40,19 @@ type Config struct {
 // agent/cmd/main.go).
 func LoadConfig() Config {
 	return Config{
-		DeviceID:           os.Getenv("DEVICE_ID"),
-		DeviceSecret:       os.Getenv("DEVICE_SECRET"),
-		GatewayURL:         os.Getenv("GATEWAY_URL"),
-		DefaultShell:       loadDefaultShell(),
-		StdoutBufferBytes:  envIntOr("STDOUT_BUFFER_BYTES", 4<<20),
-		StderrBufferBytes:  envIntOr("STDERR_BUFFER_BYTES", 4<<20),
-		FinishedProcessTTL: envDurationOr("FINISHED_PROCESS_TTL", time.Hour),
-		HistoryRetention:   envDurationOr("HISTORY_RETENTION", 30*24*time.Hour),
-		AgentVersion:       version.Version,
-		AutoUpdateEnabled:  envBoolOr("AUTO_UPDATE_ENABLED", true),
-		AutoUpdateInterval: envDurationOr("AUTO_UPDATE_INTERVAL", 6*time.Hour),
-		LogFilePath:        os.Getenv("LOG_FILE_PATH"),
+		DeviceID:              os.Getenv("DEVICE_ID"),
+		DeviceSecret:          os.Getenv("DEVICE_SECRET"),
+		GatewayURL:            os.Getenv("GATEWAY_URL"),
+		DefaultShell:          loadDefaultShell(),
+		StdoutBufferBytes:     envIntOr("STDOUT_BUFFER_BYTES", 4<<20),
+		StderrBufferBytes:     envIntOr("STDERR_BUFFER_BYTES", 4<<20),
+		FinishedProcessTTL:    envDurationOr("FINISHED_PROCESS_TTL", time.Hour),
+		HistoryRetention:      envDurationOr("HISTORY_RETENTION", 30*24*time.Hour),
+		AgentVersion:          version.Version,
+		AutoUpdateEnabled:     envBoolOr("AUTO_UPDATE_ENABLED", true),
+		AutoUpdateInterval:    envDurationOr("AUTO_UPDATE_INTERVAL", 6*time.Hour),
+		LogFilePath:           os.Getenv("LOG_FILE_PATH"),
+		AutoUpdateReleasesURL: os.Getenv("AUTO_UPDATE_RELEASES_URL"),
 	}
 }
 

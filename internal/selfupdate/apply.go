@@ -120,6 +120,14 @@ func downloadAsset(ctx context.Context, client *http.Client, url string) ([]byte
 }
 
 func applyUpdate(ctx context.Context, client *http.Client, rel *release) error {
+	destPath, err := executablePath()
+	if err != nil {
+		return fmt.Errorf("selfupdate: resolve running binary path: %w", err)
+	}
+	if failedVersionBlocks(destPath, rel.TagName) {
+		return fmt.Errorf("selfupdate: not updating to %s: an earlier update to it was rolled back", rel.TagName)
+	}
+
 	archiveName, err := archiveAssetName(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return err
@@ -151,9 +159,5 @@ func applyUpdate(ctx context.Context, client *http.Client, rel *release) error {
 		return err
 	}
 
-	destPath, err := executablePath()
-	if err != nil {
-		return fmt.Errorf("selfupdate: resolve running binary path: %w", err)
-	}
 	return installUpdate(destPath, binData)
 }

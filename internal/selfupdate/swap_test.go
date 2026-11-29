@@ -79,7 +79,7 @@ func TestSwapBinaries_Success(t *testing.T) {
 	target, staged := setup(t)
 	service := &fakeService{}
 
-	if err := swapBinaries(service, target, staged); err != nil {
+	if err := swapBinaries(service, target, staged, func() { t.Error("onRollback must not run after a successful update") }); err != nil {
 		t.Fatalf("swapBinaries: %v", err)
 	}
 	if !equalCalls(service.calls, []string{"stop", "start"}) {
@@ -100,9 +100,13 @@ func TestSwapBinaries_StopFailureChangesNothing(t *testing.T) {
 	target, staged := setup(t)
 	service := &fakeService{stopErr: errors.New("access denied")}
 
-	err := swapBinaries(service, target, staged)
+	err := swapBinaries(service, target, staged, func() { t.Error("onRollback must not run when nothing was changed") })
 	if err == nil || err.Error() != "stop the service (nothing was changed): access denied" {
 		t.Fatalf("error = %v", err)
+	}
+	var rolledBack *rolledBackError
+	if errors.As(err, &rolledBack) {
+		t.Fatal("a failed stop changed nothing, so it must not be reported as a rollback")
 	}
 	if !equalCalls(service.calls, []string{"stop"}) {
 		t.Fatalf("calls = %v, want only a stop attempt", service.calls)
@@ -130,15 +134,25 @@ func TestSwapBinaries_RollsBackWhenNewVersionDoesNotStart(t *testing.T) {
 	}
 	service.starts = []func() error{record(true), record(false)}
 
-	err := swapBinaries(service, target, staged)
+	onRollback := func() {
+		service.calls = append(service.calls, "onRollback")
+		if got := readFile(t, target); got != "old version" {
+			t.Errorf("onRollback ran while target = %q, want the old version already restored", got)
+		}
+	}
+	err := swapBinaries(service, target, staged, onRollback)
 	if err == nil {
 		t.Fatal("expected an error describing the rollback")
+	}
+	var rolledBack *rolledBackError
+	if !errors.As(err, &rolledBack) {
+		t.Fatalf("error %T should be a *rolledBackError", err)
 	}
 	if want := "the new version did not reach RUNNING, rolled back to the previous binary: did not reach RUNNING"; err.Error() != want {
 		t.Fatalf("error = %q, want %q", err.Error(), want)
 	}
-	if !equalCalls(service.calls, []string{"stop", "start", "stop", "start"}) {
-		t.Fatalf("calls = %v", service.calls)
+	if !equalCalls(service.calls, []string{"stop", "start", "stop", "onRollback", "start"}) {
+		t.Fatalf("calls = %v, want the failure recorded before the old version is started", service.calls)
 	}
 	if !equalCalls(runningWhenStarted, []string{"new version", "old version"}) {
 		t.Fatalf("binaries at start = %v, want new then old", runningWhenStarted)
@@ -156,7 +170,7 @@ func TestSwapBinaries_RemovesStaleBackups(t *testing.T) {
 	writeFile(t, target+".old", "ancient")
 	writeFile(t, target+".failed", "broken")
 
-	if err := swapBinaries(&fakeService{}, target, staged); err != nil {
+	if err := swapBinaries(&fakeService{}, target, staged, func() {}); err != nil {
 		t.Fatalf("swapBinaries: %v", err)
 	}
 	if got := readFile(t, target+".old"); got != "old version" {
@@ -174,7 +188,7 @@ func TestSwapBinaries_MissingStagedFileRestoresOldBinary(t *testing.T) {
 	}
 	service := &fakeService{}
 
-	err := swapBinaries(service, target, staged)
+	err := swapBinaries(service, target, staged, func() { t.Error("onRollback must not run: no new version was installed") })
 	if err == nil {
 		t.Fatal("expected an error")
 	}

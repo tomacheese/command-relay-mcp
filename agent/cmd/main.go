@@ -100,6 +100,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 		Enabled:        autoUpdate,
 		Interval:       cfg.AutoUpdateInterval,
 		CurrentVersion: cfg.AgentVersion,
+		ReleasesAPIURL: cfg.AutoUpdateReleasesURL,
 	})
 
 	sandboxMgr, sandboxSupported := setupSandbox(ctx, cfg)
