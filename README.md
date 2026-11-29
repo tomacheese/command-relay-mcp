@@ -25,6 +25,27 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
+## Batch calls
+
+`batch_call` runs several independent tool calls in one MCP request and returns one result per call, so a fleet check does not need one round trip per tool and device. Existing tools behave exactly as before.
+
+```json
+{
+  "calls": [
+    {"id": "ps", "tool": "docker_ps", "device_ids": ["pine", "orange", "nuts"]},
+    {"id": "list", "tool": "devices_list"},
+    {"tool": "file_read", "arguments": {"device_id": "pine", "path": "/etc/hostname"}}
+  ],
+  "call_timeout_ms": 30000
+}
+```
+
+- **Entries** are independent and run concurrently (up to 16 at a time). Each has a `tool`, optional `arguments` (validated by that tool's own schema), and an optional caller-chosen `id`. Non-empty `id`s must be unique.
+- **Fan-out:** `device_ids` (or `all_devices: true` for every currently connected device) applies one call to many devices, injecting `device_id` into `arguments`. It is allowed only for read-only tools and `command_exec`, so it multiplies `command_exec` reach to every listed device; `/mcp` has no authentication, so keep it behind network access control.
+- **Results** are in entry order, then target order. Each has `index`, the entry's `id` (if given), `tool`, `device_id` (when known), and `status`: `ok` (with `result`), `error`, or `offline` (with `error.code` and `error.message`). A device that is offline, times out, or fails never discards the other results. The Gateway only knows connected devices, so `offline` is reported for a `device_id` you name; `all_devices` lists only connected ones.
+- **Timeouts:** `call_timeout_ms` (at most 86400000, i.e. 24 hours) bounds each call (reported as `error` with code `timeout`; a timed-out `command_exec` may still be running on the device). Without it a call that never answers keeps the response waiting.
+- **Limits:** at most 100 entries and 300 expanded calls per request; a violating request, a duplicate `id`, or a negative `call_timeout_ms` is rejected before anything runs. An invalid single entry (unknown tool, `batch_call` nested, fan-out of another mutating tool, bad arguments) fails only itself with `invalid_request`.
+
 ## 🚀 Installation
 
 ### Gateway

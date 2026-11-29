@@ -80,6 +80,7 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerExecutionTools(server, reg)
 	registerFilesystemTools(server, reg)
 	registerReadQueryTools(server, reg)
+	registerBatchTool(server, reg)
 
 	return server
 }
