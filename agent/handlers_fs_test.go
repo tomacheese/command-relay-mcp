@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -243,9 +244,153 @@ func TestFileRead_EnforcesLimitOnOpenedFileAfterGrowth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, rpcErr := readOpenedFile(opened)
+	_, _, rpcErr := readOpenedFile(opened, 0, nil)
 	if rpcErr == nil || rpcErr.Code != proto.ErrFileTooLarge {
 		t.Fatalf("readOpenedFile error = %+v, want %q", rpcErr, proto.ErrFileTooLarge)
+	}
+}
+
+// countingReaderAt serves size zero bytes and records how many it handed out.
+type countingReaderAt struct {
+	size int64
+	read int64
+}
+
+func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off >= c.size {
+		return 0, io.EOF
+	}
+	n := int64(len(p))
+	if off+n > c.size {
+		n = c.size - off
+	}
+	c.read += n
+	if n < int64(len(p)) {
+		return int(n), io.EOF
+	}
+	return int(n), nil
+}
+
+func int64Ptr(v int64) *int64 { return &v }
+
+func TestReadRange_ReadsOnlyTheRequestedTail(t *testing.T) {
+	const size = 5 << 20
+	const tail = 25 << 10
+	src := &countingReaderAt{size: size}
+
+	data, rpcErr := readRange(src, size, size-tail, int64Ptr(tail))
+	if rpcErr != nil {
+		t.Fatalf("readRange: %+v", rpcErr)
+	}
+	if len(data) != tail || src.read != tail {
+		t.Fatalf("returned %d bytes, source served %d bytes, want %d for both", len(data), src.read, tail)
+	}
+}
+
+func TestReadRange_RejectsInvalidArguments(t *testing.T) {
+	cases := []struct {
+		name     string
+		size     int64
+		offset   int64
+		maxBytes *int64
+		wantCode string
+		wantMsg  string
+	}{
+		{"negative offset", 10, -1, nil, proto.ErrInvalidRequest, "offset must not be negative"},
+		{"zero max_bytes", 10, 0, int64Ptr(0), proto.ErrInvalidRequest, "max_bytes must be between 1 and 8388608"},
+		{"negative max_bytes", 10, 0, int64Ptr(-5), proto.ErrInvalidRequest, "max_bytes must be between 1 and 8388608"},
+		{"max_bytes above limit", 10, 0, int64Ptr(proto.MaxFileReadBytes + 1), proto.ErrInvalidRequest, "max_bytes must be between 1 and 8388608"},
+		{"offset past end", 10, 11, nil, proto.ErrInvalidRequest, "offset 11 exceeds file size 10"},
+		{"remaining above limit without max_bytes", proto.MaxFileReadBytes + 10, 5, nil, proto.ErrFileTooLarge, "8388613 bytes from offset 5 exceed the 8388608 byte limit; pass max_bytes to read a range"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rpcErr := readRange(&countingReaderAt{size: tc.size}, tc.size, tc.offset, tc.maxBytes)
+			if rpcErr == nil {
+				t.Fatal("readRange: want an error, got nil")
+			}
+			if rpcErr.Code != tc.wantCode || rpcErr.Message != tc.wantMsg {
+				t.Fatalf("rpcErr = {%q, %q}, want {%q, %q}", rpcErr.Code, rpcErr.Message, tc.wantCode, tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestReadRange_OffsetAtEndReturnsEmpty(t *testing.T) {
+	data, rpcErr := readRange(&countingReaderAt{size: 10}, 10, 10, nil)
+	if rpcErr != nil || len(data) != 0 {
+		t.Fatalf("data=%d bytes rpcErr=%+v, want empty and no error", len(data), rpcErr)
+	}
+}
+
+func TestReadRange_LargeFileWithMaxBytesSucceeds(t *testing.T) {
+	size := proto.MaxFileReadBytes + 10
+	data, rpcErr := readRange(&countingReaderAt{size: size}, size, 0, int64Ptr(1024))
+	if rpcErr != nil || len(data) != 1024 {
+		t.Fatalf("data=%d bytes rpcErr=%+v, want 1024 bytes", len(data), rpcErr)
+	}
+}
+
+func TestFileRead_PagesThroughFileByteForByte(t *testing.T) {
+	h := &FileHandlers{}
+	content := make([]byte, 1024)
+	for i := range content {
+		content[i] = byte(i % 251)
+	}
+	path := filepath.Join(t.TempDir(), "paged.bin")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []byte
+	offset := int64(0)
+	pages := 0
+	for {
+		params, _ := json.Marshal(FileReadParams{Path: path, Offset: int64Ptr(offset), MaxBytes: int64Ptr(100)})
+		result, rpcErr := h.Read(context.Background(), params)
+		if rpcErr != nil {
+			t.Fatalf("Read at offset %d: %+v", offset, rpcErr)
+		}
+		res := result.(FileReadResult)
+		if res.Size != 1024 || res.Offset != offset {
+			t.Fatalf("Size=%d Offset=%d, want 1024 and %d", res.Size, res.Offset, offset)
+		}
+		chunk, err := base64.StdEncoding.DecodeString(res.ContentBase64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, chunk...)
+		offset += int64(len(chunk))
+		pages++
+		if !res.HasMore {
+			break
+		}
+		if pages > 20 {
+			t.Fatal("paging did not terminate")
+		}
+	}
+	if pages != 11 || string(got) != string(content) {
+		t.Fatalf("pages=%d identical=%v, want 11 pages and identical content", pages, string(got) == string(content))
+	}
+}
+
+func TestFileRead_WholeFileReportsSizeOffsetAndNoMore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := json.Marshal(FileReadParams{Path: path})
+	result, rpcErr := (&FileHandlers{}).Read(context.Background(), params)
+	if rpcErr != nil {
+		t.Fatalf("Read: %+v", rpcErr)
+	}
+	res := result.(FileReadResult)
+	if res.Size != 5 || res.Offset != 0 || res.HasMore {
+		t.Fatalf("result = %+v, want Size=5 Offset=0 HasMore=false", res)
+	}
+	encoded, _ := json.Marshal(res)
+	if string(encoded) != `{"content_base64":"aGVsbG8=","size":5,"offset":0,"has_more":false}` {
+		t.Fatalf("encoded = %s", encoded)
 	}
 }
 

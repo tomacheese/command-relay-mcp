@@ -218,6 +218,45 @@ func TestMCPServer_FileReadRoutesToDevice(t *testing.T) {
 	}
 }
 
+func TestMCPServer_FileReadForwardsOffsetAndMaxBytes(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "file_read",
+		Arguments: map[string]any{"device_id": "pine", "path": "/tmp/x", "offset": 1024, "max_bytes": 25600},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("file_read returned tool error: %+v", res.Content)
+	}
+	var got agent.FileReadParams
+	if err := json.Unmarshal(d.lastFileReadParams, &got); err != nil {
+		t.Fatalf("unmarshal forwarded params %s: %v", d.lastFileReadParams, err)
+	}
+	if got.Path != "/tmp/x" || got.Offset == nil || *got.Offset != 1024 || got.MaxBytes == nil || *got.MaxBytes != 25600 {
+		t.Fatalf("forwarded params = %s, want path /tmp/x offset 1024 max_bytes 25600", d.lastFileReadParams)
+	}
+}
+
 func TestMCPServer_AcceptsRequestWithNoCredentials(t *testing.T) {
 	reg := NewRegistry()
 	handler := NewMCPHTTPHandlerNoAuth(reg)
@@ -311,6 +350,7 @@ func TestNewMCPMux_UnrelatedPathGets404(t *testing.T) {
 type testDialedDevice struct {
 	ws                  *websocket.Conn
 	lastClientContextID string
+	lastFileReadParams  json.RawMessage
 }
 
 func newTestDialedDevice(t *testing.T, wsURL, deviceID string) *testDialedDevice {
@@ -355,6 +395,7 @@ func (d *testDialedDevice) serve() {
 		case proto.MethodFileWrite:
 			resp.Result = json.RawMessage(`{}`)
 		case proto.MethodFileRead:
+			d.lastFileReadParams = req.Params
 			resp.Result = json.RawMessage(`{"content_base64":"aGVsbG8=","size":5}`)
 		default:
 			resp.Error = &proto.RPCError{Code: proto.ErrUnsupported, Message: "test stub"}

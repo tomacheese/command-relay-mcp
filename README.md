@@ -25,6 +25,20 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
+### Paging through capped logs
+
+`docker_logs`, `journal_query`, and `tmux_capture` return the newest lines by default. To read more than one page, set `order` to `oldest` for the first page, then pass the previous result's `next_cursor` as `cursor` until `has_more` is false. `order` is `newest` or `oldest`, and a cursor always reads forward from the line after the last one returned. Cursors are opaque and specific to the tool that issued them.
+
+- `docker_logs`: the page size is `tail`. Forward pages merge stdout and stderr into one timestamp-ordered stream in `stdout`.
+- `journal_query`: the page size is `lines`. A page cut short by the output limit has no `next_cursor`; repeat the request with fewer `lines`. A Windows Agent rejects `cursor` and `order: oldest` as unsupported.
+- `tmux_capture`: the page size is `lines`, and `has_more` is exact. Cursors are row indexes counted from the oldest retained history row, so they shift if tmux evicts or clears history between calls, and a wrapped line that straddles a page boundary appears as two partial lines. A `next_cursor` from the default newest mode points after the whole visible area, so it can skip rows written later into a pane that is not yet full; start with `order: oldest` to read without gaps.
+
+## Filesystem tools
+
+`file_read` returns base64 content with the file's total `size`, the `offset` read from, and `has_more`. Pass `offset` and `max_bytes` (1 to 8 MiB) to read a range, for example the tail of a large log after `file_stat`; without `max_bytes` the rest of the file must fit in 8 MiB.
+
+`file_write` in the default truncate mode replaces a regular file atomically: it writes a synced temporary file next to the target and renames it into place, so a failed write leaves the previous content. The directory must be writable, the target keeps its permission bits but not its owner, and a killed Agent can leave a `.<name>.tmp-*` file behind. `expected_sha256` (hex digest of the decoded content) makes the write fail with `checksum_mismatch`, leaving the target unchanged, when the written content differs. Append mode and non-regular targets such as `/dev/null` are written in place.
+
 ## 🚀 Installation
 
 ### Gateway

@@ -333,11 +333,19 @@ type FilePathToolParams struct {
 	Path     string `json:"path"`
 }
 
+type FileReadToolParams struct {
+	DeviceID string `json:"device_id"`
+	Path     string `json:"path"`
+	Offset   *int64 `json:"offset,omitempty"`
+	MaxBytes *int64 `json:"max_bytes,omitempty"`
+}
+
 type FileWriteToolParams struct {
-	DeviceID      string `json:"device_id"`
-	Path          string `json:"path"`
-	ContentBase64 string `json:"content_base64"`
-	Mode          string `json:"mode,omitempty"`
+	DeviceID       string `json:"device_id"`
+	Path           string `json:"path"`
+	ContentBase64  string `json:"content_base64"`
+	Mode           string `json:"mode,omitempty"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 }
 
 type FileMoveToolParams struct {
@@ -353,9 +361,9 @@ type DirectoryCreateToolParams struct {
 }
 
 func registerFilesystemTools(server *mcp.Server, reg *Registry) {
-	mcp.AddTool(server, &mcp.Tool{Name: "file_read", Description: "Read a file's content as base64.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
-		func(ctx context.Context, req *mcp.CallToolRequest, in FilePathToolParams) (*mcp.CallToolResult, agent.FileReadResult, error) {
-			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileRead, agent.FileReadParams{Path: in.Path})
+	mcp.AddTool(server, &mcp.Tool{Name: "file_read", Description: "Read a file's content as base64. Optional offset and max_bytes (1 to 8388608) read a byte range; without max_bytes the rest of the file must fit in 8 MiB. size is the total file size and has_more reports whether bytes remain after the returned range.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, req *mcp.CallToolRequest, in FileReadToolParams) (*mcp.CallToolResult, agent.FileReadResult, error) {
+			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileRead, agent.FileReadParams{Path: in.Path, Offset: in.Offset, MaxBytes: in.MaxBytes})
 			if err != nil {
 				return nil, agent.FileReadResult{}, err
 			}
@@ -392,9 +400,9 @@ func registerFilesystemTools(server *mcp.Server, reg *Registry) {
 			return nil, out, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "file_write", Description: "Write base64 content to a file. Not atomic."},
+	mcp.AddTool(server, &mcp.Tool{Name: "file_write", Description: "Write base64 content to a file. The default truncate mode replaces a regular file atomically through a temporary file in the same directory, so a failed write leaves the previous content, and needs write permission on that directory. Mode append writes in place. Optional expected_sha256 (hex digest of the decoded content, truncate mode only) fails with checksum_mismatch and leaves the target unchanged when the written content differs."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in FileWriteToolParams) (*mcp.CallToolResult, struct{}, error) {
-			_, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileWrite, agent.FileWriteParams{Path: in.Path, ContentBase64: in.ContentBase64, Mode: in.Mode})
+			_, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileWrite, agent.FileWriteParams{Path: in.Path, ContentBase64: in.ContentBase64, Mode: in.Mode, ExpectedSHA256: in.ExpectedSHA256})
 			return nil, struct{}{}, err
 		})
 

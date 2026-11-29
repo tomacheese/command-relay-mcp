@@ -79,3 +79,25 @@ func TestWindowsQuery_InvalidUnitIsRejected(t *testing.T) {
 		t.Fatalf("error = %+v, want invalid unit", rpcErr)
 	}
 }
+
+func TestWindowsQuery_PagingArgumentsAreUnsupported(t *testing.T) {
+	const journalMsg = "cursor and order oldest are not supported for journal_query on Windows"
+	cases := []struct {
+		name    string
+		in      ReadQueryParams
+		wantMsg string
+	}{
+		{"journal cursor", ReadQueryParams{Operation: readQueryJournal, Unit: "EventLog", Cursor: "j1:s=a;i=1"}, journalMsg},
+		{"journal order oldest", ReadQueryParams{Operation: readQueryJournal, Unit: "EventLog", Order: "oldest"}, journalMsg},
+		{"tmux cursor", ReadQueryParams{Operation: readQueryTmuxCapture, PaneID: "%1", Cursor: "t1:0"}, "tmux is not available on Windows"},
+		{"tmux order oldest", ReadQueryParams{Operation: readQueryTmuxCapture, PaneID: "%1", Order: "oldest"}, "tmux is not available on Windows"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rpcErr := queryWindows(t, tc.in)
+			if rpcErr == nil || rpcErr.Code != proto.ErrUnsupported || rpcErr.Message != tc.wantMsg {
+				t.Fatalf("error = %+v, want unsupported %q", rpcErr, tc.wantMsg)
+			}
+		})
+	}
+}

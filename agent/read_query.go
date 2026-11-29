@@ -30,6 +30,11 @@ const (
 )
 
 const (
+	readQueryOrderNewest = "newest"
+	readQueryOrderOldest = "oldest"
+)
+
+const (
 	readQueryGitStatus     = "git_status"
 	readQueryGitDiff       = "git_diff"
 	readQueryGitLog        = "git_log"
@@ -75,6 +80,10 @@ type ReadQueryParams struct {
 	Owner          string `json:"owner,omitempty"`
 	Repository     string `json:"repository,omitempty"`
 	Number         int    `json:"number,omitempty"`
+	// Cursor and Order page through docker_logs, journal_query and
+	// tmux_capture. A cursor is the NextCursor of an earlier result.
+	Cursor string `json:"cursor,omitempty"`
+	Order  string `json:"order,omitempty"`
 }
 
 // ReadQueryResult is the bounded output of one fixed read operation.
@@ -85,6 +94,11 @@ type ReadQueryResult struct {
 	TimedOut        bool   `json:"timed_out,omitempty"`
 	StdoutTruncated bool   `json:"stdout_truncated,omitempty"`
 	StderrTruncated bool   `json:"stderr_truncated,omitempty"`
+	// NextCursor resumes after the last line returned. HasMore is set only for
+	// forward paging (order oldest, or a cursor) and means the page was filled
+	// or cut short, so more lines may follow.
+	NextCursor string `json:"next_cursor,omitempty"`
+	HasMore    bool   `json:"has_more,omitempty"`
 }
 
 type readQueryCommand struct {
@@ -134,17 +148,67 @@ func (h *ReadQueryHandlers) Query(ctx context.Context, raw json.RawMessage) (any
 		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "invalid read query parameters"}
 	}
 
+	if rpcErr := validatePaging(p); rpcErr != nil {
+		return nil, rpcErr
+	}
 	if result, rpcErr, handled := h.platformQuery(ctx, p); handled {
 		return result, rpcErr
 	}
 	if isGitHubReadQuery(p.Operation) {
 		return h.queryGitHub(ctx, p)
 	}
+	if p.Operation == readQueryTmuxCapture {
+		return h.queryTmuxCapture(ctx, p)
+	}
 	cmd, rpcErr := buildReadQueryCommand(p)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	return h.runCommand(ctx, cmd)
+	result, rpcErr := h.runCommand(ctx, cmd)
+	if rpcErr != nil {
+		return result, rpcErr
+	}
+	return finishPagedResult(p, result), nil
+}
+
+// isForwardPaging reports whether the caller reads oldest first. A cursor
+// always means forward; newest is the default and returns the last lines.
+func isForwardPaging(p ReadQueryParams) bool {
+	return p.Cursor != "" || p.Order == readQueryOrderOldest
+}
+
+func finishPagedResult(p ReadQueryParams, result ReadQueryResult) ReadQueryResult {
+	switch p.Operation {
+	case readQueryJournal:
+		return finishJournalResult(p, result)
+	case readQueryDockerLogs:
+		return finishDockerResult(p, result)
+	}
+	return result
+}
+
+func isPagedReadQuery(operation string) bool {
+	return operation == readQueryDockerLogs || operation == readQueryJournal || operation == readQueryTmuxCapture
+}
+
+// validatePaging runs before platform dispatch so a Windows Agent rejects the
+// same malformed input a Linux Agent does.
+func validatePaging(p ReadQueryParams) *proto.RPCError {
+	if p.Cursor == "" && p.Order == "" {
+		return nil
+	}
+	if !isPagedReadQuery(p.Operation) {
+		return invalidReadQuery("cursor and order are only supported by docker_logs, journal_query, and tmux_capture")
+	}
+	switch p.Order {
+	case "", readQueryOrderNewest, readQueryOrderOldest:
+	default:
+		return invalidReadQuery(`order must be "newest" or "oldest"`)
+	}
+	if p.Cursor != "" && p.Order == readQueryOrderNewest {
+		return invalidReadQuery(`order "newest" cannot be combined with cursor`)
+	}
+	return nil
 }
 
 func isGitHubReadQuery(operation string) bool {
@@ -220,12 +284,24 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 		if err != nil {
 			return cmd, invalidReadQuery("tail must be between 1 and 500")
 		}
+		cmd.name = "docker"
+		if p.Cursor != "" {
+			cursor, rpcErr := parseDockerCursor(p.Cursor)
+			if rpcErr != nil {
+				return cmd, rpcErr
+			}
+			cmd.args = []string{"logs", "--since", cursor.at.UTC().Format(time.RFC3339Nano), "--timestamps", p.Container}
+			break
+		}
 		since, err := boundedDuration(p.Since, time.Hour, 7*24*time.Hour)
 		if err != nil {
 			return cmd, invalidReadQuery("since must be a duration between 1ns and 168h")
 		}
-		cmd.name = "docker"
-		cmd.args = []string{"logs", "--tail", strconv.Itoa(tail), "--since", since, "--timestamps", p.Container}
+		if isForwardPaging(p) {
+			cmd.args = []string{"logs", "--since", since, "--timestamps", p.Container}
+		} else {
+			cmd.args = []string{"logs", "--tail", strconv.Itoa(tail), "--since", since, "--timestamps", p.Container}
+		}
 	case readQuerySystemdStatus:
 		if !readQueryUnitPattern.MatchString(p.Unit) {
 			return cmd, invalidReadQuery("unit is invalid")
@@ -243,12 +319,27 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 		if err != nil {
 			return cmd, invalidReadQuery("lines must be between 1 and 500")
 		}
-		since, err := boundedJournalSince(p.Since)
-		if err != nil {
-			return cmd, invalidReadQuery("since must be an RFC3339 timestamp within the last 30 days")
-		}
 		cmd.name = "journalctl"
-		cmd.args = []string{"--user", "--unit", p.Unit, "--since", since, "--lines", strconv.Itoa(lines), "--output=short-iso", "--no-pager", "--quiet"}
+		cmd.args = []string{"--user", "--unit", p.Unit}
+		if p.Cursor != "" {
+			cursor, rpcErr := journalCursor(p.Cursor)
+			if rpcErr != nil {
+				return cmd, rpcErr
+			}
+			cmd.args = append(cmd.args, "--after-cursor="+cursor)
+		} else {
+			since, err := boundedJournalSince(p.Since)
+			if err != nil {
+				return cmd, invalidReadQuery("since must be an RFC3339 timestamp within the last 30 days")
+			}
+			cmd.args = append(cmd.args, "--since", since)
+		}
+		if isForwardPaging(p) {
+			cmd.args = append(cmd.args, "--lines=+"+strconv.Itoa(lines))
+		} else {
+			cmd.args = append(cmd.args, "--lines", strconv.Itoa(lines))
+		}
+		cmd.args = append(cmd.args, "--output=short-iso", "--no-pager", "--quiet", "--show-cursor")
 	case readQueryTmuxSessions:
 		cmd.name = "tmux"
 		cmd.args = []string{"-N", "list-sessions", "-F", "#{session_id}\\t#{session_name}\\t#{session_windows}\\t#{session_attached}"}
@@ -272,6 +363,52 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 		return cmd, invalidReadQuery("operation is not supported")
 	}
 	return cmd, nil
+}
+
+const (
+	journalCursorPrefix = "j1:"
+	journalCursorLine   = "-- cursor: "
+)
+
+var journalCursorPattern = regexp.MustCompile(`^[A-Za-z0-9=;_.:-]{1,512}$`)
+
+func journalCursor(cursor string) (string, *proto.RPCError) {
+	body, ok := strings.CutPrefix(cursor, journalCursorPrefix)
+	if !ok {
+		return "", invalidReadQuery("cursor is not a journal_query cursor")
+	}
+	if !journalCursorPattern.MatchString(body) {
+		return "", invalidReadQuery("cursor is invalid")
+	}
+	return body, nil
+}
+
+// finishJournalResult moves the trailing "-- cursor:" line that --show-cursor
+// prints into NextCursor. A truncated or failed run yields no cursor because
+// the cursor line may be missing or cut short, and a cut cursor would resume
+// at the wrong entry.
+func finishJournalResult(p ReadQueryParams, result ReadQueryResult) ReadQueryResult {
+	forward := isForwardPaging(p)
+	lines, _ := boundedInteger(p.Lines, readQueryDefaultLines, readQueryMaxLines)
+	if result.StdoutTruncated {
+		result.HasMore = forward
+		return result
+	}
+	if result.ExitCode == nil || *result.ExitCode != 0 || result.TimedOut {
+		return result
+	}
+	body := strings.TrimSuffix(result.Stdout, "\n")
+	start := strings.LastIndex(body, "\n") + 1
+	if cursor, ok := strings.CutPrefix(body[start:], journalCursorLine); ok && journalCursorPattern.MatchString(cursor) {
+		result.NextCursor = journalCursorPrefix + cursor
+		result.Stdout = body[:start]
+	} else if p.Cursor != "" {
+		result.NextCursor = p.Cursor
+	}
+	if forward {
+		result.HasMore = strings.Count(result.Stdout, "\n") >= lines
+	}
+	return result
 }
 
 func boundedInteger(value, defaultValue, maxValue int) (int, error) {

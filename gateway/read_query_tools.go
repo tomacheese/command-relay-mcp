@@ -48,6 +48,8 @@ type dockerLogsInput struct {
 	Container string `json:"container"`
 	Tail      int    `json:"tail,omitempty"`
 	Since     string `json:"since,omitempty"`
+	Cursor    string `json:"cursor,omitempty"`
+	Order     string `json:"order,omitempty"`
 }
 
 type systemdUnitInput struct {
@@ -60,6 +62,8 @@ type journalQueryInput struct {
 	Unit     string `json:"unit"`
 	Since    string `json:"since,omitempty"`
 	Lines    int    `json:"lines,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+	Order    string `json:"order,omitempty"`
 }
 
 type tmuxSessionInput struct {
@@ -71,6 +75,8 @@ type tmuxCaptureInput struct {
 	DeviceID string `json:"device_id"`
 	PaneID   string `json:"pane_id"`
 	Lines    int    `json:"lines,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+	Order    string `json:"order,omitempty"`
 }
 
 type githubRepositoryInput struct {
@@ -111,8 +117,8 @@ func registerReadQueryTools(server *mcp.Server, reg *Registry) {
 	addReadQueryTool(server, reg, "docker_inspect", "Read selected status and image fields for one Docker container.", func(in dockerContainerInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "docker_inspect", Container: in.Container}
 	})
-	addReadQueryTool(server, reg, "docker_logs", "Read up to 500 log lines (default 100) from a container, with since as a Go duration no longer than 168h (default 1h).", func(in dockerLogsInput) agent.ReadQueryParams {
-		return agent.ReadQueryParams{Operation: "docker_logs", Container: in.Container, Tail: in.Tail, Since: in.Since}
+	addReadQueryTool(server, reg, "docker_logs", "Read up to 500 log lines (default 100, set by tail) from a container, with since as a Go duration no longer than 168h (default 1h). By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first as one timestamp-ordered stream with stderr merged in; has_more reports that the page was filled.", func(in dockerLogsInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "docker_logs", Container: in.Container, Tail: in.Tail, Since: in.Since, Cursor: in.Cursor, Order: in.Order}
 	})
 	addReadQueryTool(server, reg, "systemd_status", "Read selected status fields for one user systemd unit.", func(in systemdUnitInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "systemd_status", Unit: in.Unit}
@@ -120,8 +126,8 @@ func registerReadQueryTools(server *mcp.Server, reg *Registry) {
 	addReadQueryTool(server, reg, "systemd_units", "List user systemd service units.", func(in readQueryInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "systemd_units"}
 	})
-	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) for one user systemd unit from an RFC3339 timestamp within the last 30 days (default 1h ago).", func(in journalQueryInput) agent.ReadQueryParams {
-		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines}
+	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) for one user systemd unit from an RFC3339 timestamp within the last 30 days (default 1h ago). By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first; has_more reports that the page was filled. A truncated page has no next_cursor: retry with fewer lines. Cursor and order oldest are unsupported on a Windows Agent.", func(in journalQueryInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order}
 	})
 	addReadQueryTool(server, reg, "tmux_sessions", "List existing tmux sessions without starting a server.", func(in readQueryInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "tmux_sessions"}
@@ -129,8 +135,8 @@ func registerReadQueryTools(server *mcp.Server, reg *Registry) {
 	addReadQueryTool(server, reg, "tmux_panes", "List panes in one existing tmux session.", func(in tmuxSessionInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "tmux_panes", Session: in.Session}
 	})
-	addReadQueryTool(server, reg, "tmux_capture", "Read up to 500 recent lines (default 100) from one tmux pane ID.", func(in tmuxCaptureInput) agent.ReadQueryParams {
-		return agent.ReadQueryParams{Operation: "tmux_capture", PaneID: in.PaneID, Lines: in.Lines}
+	addReadQueryTool(server, reg, "tmux_capture", "Read up to 500 recent lines (default 100) from one tmux pane ID. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward through the pane history oldest first by row index; has_more is exact. Row indexes shift if tmux evicts or clears history between calls.", func(in tmuxCaptureInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "tmux_capture", PaneID: in.PaneID, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order}
 	})
 }
 

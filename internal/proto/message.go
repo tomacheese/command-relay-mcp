@@ -61,10 +61,13 @@ const (
 	ErrTransportLost    = "transport_lost"
 	ErrExecutionUnknown = "execution_unknown"
 	ErrInternal         = "internal_error"
-	// ErrFileTooLarge is returned by file.read when the target file's
-	// size exceeds MaxFileReadBytes; the file is never opened for
-	// reading in that case.
+	// ErrFileTooLarge is returned by file.read when the bytes from offset to
+	// the end of the file exceed MaxFileReadBytes and no max_bytes was
+	// given; no content is returned in that case.
 	ErrFileTooLarge = "file_too_large"
+	// ErrChecksumMismatch is returned by file.write when the written
+	// content does not match expected_sha256; the target is left unchanged.
+	ErrChecksumMismatch = "checksum_mismatch"
 )
 
 // MaxRPCMessageBytes is the maximum size of a single WebSocket message
@@ -80,9 +83,9 @@ const MaxRPCMessageBytes int64 = 32 << 20 // 32 MiB
 // retrieved by paging through process.start + process.read instead.
 const MaxCommandOutputBytes = 2 << 20 // 2 MiB per stream
 
-// MaxFileReadBytes caps the raw (pre-base64) file size file.read will
-// return in one response; larger files are rejected with
-// ErrFileTooLarge instead of being partially or fully loaded.
+// MaxFileReadBytes caps the raw (pre-base64) bytes file.read returns in one
+// response. Without max_bytes a larger remainder is rejected with
+// ErrFileTooLarge; with max_bytes it is read as a range.
 const MaxFileReadBytes int64 = 8 << 20 // 8 MiB
 
 // Capabilities mirrors the "capabilities" object of the hello message.
