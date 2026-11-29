@@ -48,6 +48,7 @@ var batchProtoCodes = []string{
 	proto.ErrExecutionUnknown,
 	proto.ErrInternal,
 	proto.ErrFileTooLarge,
+	proto.ErrChecksumMismatch,
 }
 
 // schemaValidationPrefix starts the text of the SDK's input-schema

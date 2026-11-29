@@ -139,6 +139,9 @@ func (h *ReadQueryHandlers) queryEventLog(ctx context.Context, p ReadQueryParams
 	if !readQueryUnitPattern.MatchString(p.Unit) {
 		return nil, invalidReadQuery("unit is invalid")
 	}
+	if isForwardPaging(p) {
+		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "cursor and order oldest are not supported for journal_query on Windows"}
+	}
 	lines, err := boundedInteger(p.Lines, readQueryDefaultLines, readQueryMaxLines)
 	if err != nil {
 		return nil, invalidReadQuery("lines must be between 1 and 500")

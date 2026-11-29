@@ -133,6 +133,7 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	d.Handle(proto.MethodFileMove, fileHandlers.Move)
 	d.Handle(proto.MethodFileDelete, fileHandlers.Delete)
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
+	d.Handle(proto.MethodReadQuery, agent.NewReadQueryHandlers().Query)
 
 	agentCfg := agent.Config{DeviceID: deviceID, DeviceSecret: deviceSecret, GatewayURL: gatewayURL, AgentVersion: "e2e-test"}
 	_, dockerErr := exec.LookPath("docker")

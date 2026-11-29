@@ -466,3 +466,13 @@ func TestBatchProtoCodesMatchesMessageGo(t *testing.T) {
 		t.Fatalf("batchProtoCodes = %v, proto declares %v", got, want)
 	}
 }
+
+func TestClassifyToolError_RecognizesChecksumMismatch(t *testing.T) {
+	res := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "checksum_mismatch: expected sha256 aa, got bb"}}}
+
+	code, message := classifyToolError(res)
+
+	if code != proto.ErrChecksumMismatch || message != "expected sha256 aa, got bb" {
+		t.Fatalf("classifyToolError = (%q, %q), want (%q, %q)", code, message, proto.ErrChecksumMismatch, "expected sha256 aa, got bb")
+	}
+}

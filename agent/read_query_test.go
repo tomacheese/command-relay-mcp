@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,19 @@ func TestBuildReadQueryCommand_UsesFixedReadOperations(t *testing.T) {
 			name: "journal unit and since",
 			in:   ReadQueryParams{Operation: readQueryJournal, Unit: "command-relay-agent.service", Since: journalSince, Lines: 40},
 			bin:  "journalctl",
-			want: []string{"--user", "--unit", "command-relay-agent.service", "--since", journalSince, "--lines", "40", "--output=short-iso", "--no-pager", "--quiet"},
+			want: []string{"--user", "--unit", "command-relay-agent.service", "--since", journalSince, "--lines", "40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
+		},
+		{
+			name: "journal oldest first reads forward from since",
+			in:   ReadQueryParams{Operation: readQueryJournal, Unit: "command-relay-agent.service", Since: journalSince, Lines: 40, Order: "oldest"},
+			bin:  "journalctl",
+			want: []string{"--user", "--unit", "command-relay-agent.service", "--since", journalSince, "--lines=+40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
+		},
+		{
+			name: "journal cursor continues after the cursor and ignores since",
+			in:   ReadQueryParams{Operation: readQueryJournal, Unit: "command-relay-agent.service", Since: "not a timestamp", Lines: 40, Cursor: "j1:s=a1;i=2f;b=9c;m=3;t=4;x=5"},
+			bin:  "journalctl",
+			want: []string{"--user", "--unit", "command-relay-agent.service", "--after-cursor=s=a1;i=2f;b=9c;m=3;t=4;x=5", "--lines=+40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
 		},
 		{
 			name: "tmux does not start a server",
@@ -154,6 +167,60 @@ func TestReadQuery_RejectsCallerSuppliedShellAndUnknownFields(t *testing.T) {
 	}
 	if called {
 		t.Fatal("invalid input reached the command runner")
+	}
+}
+
+func TestReadQuery_RejectsInvalidPagingArgumentsBeforeRunningAnything(t *testing.T) {
+	const onlyPaged = "cursor and order are only supported by docker_logs, journal_query, and tmux_capture"
+	const badOrder = `order must be "newest" or "oldest"`
+	const newestWithCursor = `order "newest" cannot be combined with cursor`
+	cases := []struct {
+		name    string
+		in      ReadQueryParams
+		wantMsg string
+	}{
+		{"docker invalid order", ReadQueryParams{Operation: readQueryDockerLogs, Container: "api", Order: "sideways"}, badOrder},
+		{"journal invalid order", ReadQueryParams{Operation: readQueryJournal, Unit: "u", Order: "sideways"}, badOrder},
+		{"tmux invalid order", ReadQueryParams{Operation: readQueryTmuxCapture, PaneID: "%1", Order: "sideways"}, badOrder},
+		{"docker newest with cursor", ReadQueryParams{Operation: readQueryDockerLogs, Container: "api", Order: "newest", Cursor: "d1:x"}, newestWithCursor},
+		{"journal newest with cursor", ReadQueryParams{Operation: readQueryJournal, Unit: "u", Order: "newest", Cursor: "j1:x"}, newestWithCursor},
+		{"tmux newest with cursor", ReadQueryParams{Operation: readQueryTmuxCapture, PaneID: "%1", Order: "newest", Cursor: "t1:0"}, newestWithCursor},
+		{"cursor on git_log", ReadQueryParams{Operation: readQueryGitLog, RepositoryPath: t.TempDir(), Cursor: "d1:x"}, onlyPaged},
+		{"order on docker_ps", ReadQueryParams{Operation: readQueryDockerPS, Order: "oldest"}, onlyPaged},
+		{"cursor on github_issue", ReadQueryParams{Operation: readQueryGitHubIssue, Owner: "o", Repository: "r", Number: 1, Cursor: "d1:x"}, onlyPaged},
+	}
+	called := false
+	h := &ReadQueryHandlers{runCommand: func(context.Context, readQueryCommand) (ReadQueryResult, *proto.RPCError) {
+		called = true
+		return ReadQueryResult{}, nil
+	}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(tc.in)
+			_, rpcErr := h.Query(context.Background(), raw)
+			if rpcErr == nil || rpcErr.Code != proto.ErrInvalidRequest || rpcErr.Message != tc.wantMsg {
+				t.Fatalf("rpcErr = %+v, want invalid_request %q", rpcErr, tc.wantMsg)
+			}
+		})
+	}
+	if called {
+		t.Fatal("an invalid paging request reached the command runner")
+	}
+}
+
+func TestValidatePaging_AcceptsOrderAndCursorOnPagedOperations(t *testing.T) {
+	for _, op := range []string{readQueryDockerLogs, readQueryJournal, readQueryTmuxCapture} {
+		for _, in := range []ReadQueryParams{
+			{Operation: op},
+			{Operation: op, Order: "newest"},
+			{Operation: op, Order: "oldest"},
+			{Operation: op, Cursor: "x"},
+			{Operation: op, Cursor: "x", Order: "oldest"},
+		} {
+			if rpcErr := validatePaging(in); rpcErr != nil {
+				t.Errorf("validatePaging(%+v) = %+v, want nil", in, rpcErr)
+			}
+		}
 	}
 }
 
@@ -268,5 +335,132 @@ func TestLimitedOutput_TracksTruncationWithoutGrowing(t *testing.T) {
 	}
 	if out.buffer.String() != "abcd" || !out.truncated {
 		t.Fatalf("limited output = %q truncated=%v", out.buffer.String(), out.truncated)
+	}
+}
+
+func journalRunner(t *testing.T, result ReadQueryResult, got *readQueryCommand) readQueryCommandRunner {
+	t.Helper()
+	return func(_ context.Context, cmd readQueryCommand) (ReadQueryResult, *proto.RPCError) {
+		*got = cmd
+		return result, nil
+	}
+}
+
+func queryJournal(t *testing.T, in ReadQueryParams, runner readQueryCommandRunner) (ReadQueryResult, *proto.RPCError) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("journal_query reads the Event Log on Windows, not journalctl")
+	}
+	raw, _ := json.Marshal(in)
+	value, rpcErr := (&ReadQueryHandlers{runCommand: runner}).Query(context.Background(), raw)
+	if rpcErr != nil {
+		return ReadQueryResult{}, rpcErr
+	}
+	return value.(ReadQueryResult), nil
+}
+
+func exitCode(code int) *int { return &code }
+
+func TestReadQueryJournal_ReturnsStrippedCursorInNewestMode(t *testing.T) {
+	var ran readQueryCommand
+	runner := journalRunner(t, ReadQueryResult{Stdout: "l1\nl2\n-- cursor: s=a;i=1\n", ExitCode: exitCode(0)}, &ran)
+
+	got, rpcErr := queryJournal(t, ReadQueryParams{Operation: readQueryJournal, Unit: "u", Lines: 2}, runner)
+
+	if rpcErr != nil {
+		t.Fatalf("Query: %+v", rpcErr)
+	}
+	if got.Stdout != "l1\nl2\n" || got.NextCursor != "j1:s=a;i=1" || got.HasMore {
+		t.Fatalf("result = %+v, want stripped stdout, next_cursor j1:s=a;i=1 and no has_more in newest mode", got)
+	}
+}
+
+func TestReadQueryJournal_ForwardPageReportsHasMoreOnlyWhenFilled(t *testing.T) {
+	cases := []struct {
+		name     string
+		stdout   string
+		wantMore bool
+	}{
+		{"filled page", "l1\nl2\n-- cursor: s=a;i=2\n", true},
+		{"short page", "l1\n-- cursor: s=a;i=1\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var ran readQueryCommand
+			runner := journalRunner(t, ReadQueryResult{Stdout: tc.stdout, ExitCode: exitCode(0)}, &ran)
+			got, rpcErr := queryJournal(t, ReadQueryParams{Operation: readQueryJournal, Unit: "u", Lines: 2, Order: "oldest"}, runner)
+			if rpcErr != nil {
+				t.Fatalf("Query: %+v", rpcErr)
+			}
+			if got.HasMore != tc.wantMore {
+				t.Fatalf("HasMore = %v, want %v", got.HasMore, tc.wantMore)
+			}
+		})
+	}
+}
+
+func TestReadQueryJournal_EmptyContinuationEchoesTheCursor(t *testing.T) {
+	var ran readQueryCommand
+	runner := journalRunner(t, ReadQueryResult{Stdout: "", ExitCode: exitCode(0)}, &ran)
+
+	got, rpcErr := queryJournal(t, ReadQueryParams{Operation: readQueryJournal, Unit: "u", Lines: 5, Cursor: "j1:s=a;i=9"}, runner)
+
+	if rpcErr != nil {
+		t.Fatalf("Query: %+v", rpcErr)
+	}
+	if got.Stdout != "" || got.NextCursor != "j1:s=a;i=9" || got.HasMore {
+		t.Fatalf("result = %+v, want empty page with the supplied cursor", got)
+	}
+}
+
+func TestReadQueryJournal_TruncatedPageHasNoCursor(t *testing.T) {
+	var ran readQueryCommand
+	runner := journalRunner(t, ReadQueryResult{Stdout: "l1\n-- cursor: s=a;i", ExitCode: exitCode(0), StdoutTruncated: true}, &ran)
+
+	got, rpcErr := queryJournal(t, ReadQueryParams{Operation: readQueryJournal, Unit: "u", Lines: 5, Order: "oldest"}, runner)
+
+	if rpcErr != nil {
+		t.Fatalf("Query: %+v", rpcErr)
+	}
+	if got.NextCursor != "" || !got.HasMore || got.Stdout != "l1\n-- cursor: s=a;i" {
+		t.Fatalf("result = %+v, want no cursor, has_more and untouched stdout", got)
+	}
+}
+
+func TestReadQueryJournal_NonzeroExitHasNoCursor(t *testing.T) {
+	var ran readQueryCommand
+	runner := journalRunner(t, ReadQueryResult{Stdout: "l1\n-- cursor: s=a;i=1\n", ExitCode: exitCode(1)}, &ran)
+
+	got, rpcErr := queryJournal(t, ReadQueryParams{Operation: readQueryJournal, Unit: "u", Order: "oldest"}, runner)
+
+	if rpcErr != nil {
+		t.Fatalf("Query: %+v", rpcErr)
+	}
+	if got.NextCursor != "" || got.HasMore {
+		t.Fatalf("result = %+v, want no cursor after a failed run", got)
+	}
+}
+
+func TestReadQueryJournal_RejectsInvalidCursors(t *testing.T) {
+	cases := []struct {
+		name    string
+		cursor  string
+		wantMsg string
+	}{
+		{"docker cursor", "d1:2026-11-30T00:00:00Z:1", "cursor is not a journal_query cursor"},
+		{"tmux cursor", "t1:5", "cursor is not a journal_query cursor"},
+		{"no prefix", "s=a;i=1", "cursor is not a journal_query cursor"},
+		{"empty body", "j1:", "cursor is invalid"},
+		{"space", "j1:s=a i=1", "cursor is invalid"},
+		{"shell metacharacter", "j1:s=a;$(id)", "cursor is invalid"},
+		{"too long", "j1:" + strings.Repeat("a", 513), "cursor is invalid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rpcErr := buildReadQueryCommand(ReadQueryParams{Operation: readQueryJournal, Unit: "u", Cursor: tc.cursor})
+			if rpcErr == nil || rpcErr.Code != proto.ErrInvalidRequest || rpcErr.Message != tc.wantMsg {
+				t.Fatalf("rpcErr = %+v, want invalid_request %q", rpcErr, tc.wantMsg)
+			}
+		})
 	}
 }
