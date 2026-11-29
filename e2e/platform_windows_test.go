@@ -51,5 +51,5 @@ func gracefulStopAgent(p *os.Process) error { return p.Kill() }
 
 func skipGracefulShutdown(t *testing.T) {
 	t.Helper()
-	t.Skip("graceful shutdown is delivered by the service Stop control on Windows; covered by the service smoke test")
+	t.Skip("graceful shutdown is delivered by the service Stop control on Windows, not by a signal")
 }

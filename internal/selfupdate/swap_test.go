@@ -104,10 +104,6 @@ func TestSwapBinaries_StopFailureChangesNothing(t *testing.T) {
 	if err == nil || err.Error() != "stop the service (nothing was changed): access denied" {
 		t.Fatalf("error = %v", err)
 	}
-	var rolledBack *rolledBackError
-	if errors.As(err, &rolledBack) {
-		t.Fatal("a failed stop changed nothing, so it must not be reported as a rollback")
-	}
 	if !equalCalls(service.calls, []string{"stop"}) {
 		t.Fatalf("calls = %v, want only a stop attempt", service.calls)
 	}
@@ -143,10 +139,6 @@ func TestSwapBinaries_RollsBackWhenNewVersionDoesNotStart(t *testing.T) {
 	err := swapBinaries(service, target, staged, onRollback)
 	if err == nil {
 		t.Fatal("expected an error describing the rollback")
-	}
-	var rolledBack *rolledBackError
-	if !errors.As(err, &rolledBack) {
-		t.Fatalf("error %T should be a *rolledBackError", err)
 	}
 	if want := "the new version did not reach RUNNING, rolled back to the previous binary: did not reach RUNNING"; err.Error() != want {
 		t.Fatalf("error = %q, want %q", err.Error(), want)

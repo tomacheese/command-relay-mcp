@@ -1,6 +1,7 @@
 // Package selfupdate periodically checks GitHub Releases for a newer
-// Agent build, downloads and verifies it, and re-execs the running
-// process into the new binary.
+// Agent build, downloads and verifies it, and switches to it: on Linux by
+// re-execing the running process, on Windows through a detached updater that
+// swaps the binary while the service is stopped.
 package selfupdate
 
 import (

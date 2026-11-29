@@ -65,18 +65,11 @@ func swapBinaries(service serviceController, target, staged string, onRollback f
 		onRollback()
 		restartErr = service.Start(startTimeout)
 	}
-	return &rolledBackError{errors.Join(
+	return errors.Join(
 		fmt.Errorf("the new version did not reach RUNNING, rolled back to the previous binary: %w", startErr),
 		stopErr, renameErr, restoreErr, restartErr,
-	)}
+	)
 }
-
-// rolledBackError marks a failed update whose new binary had been installed
-// and was then replaced again by the previous one.
-type rolledBackError struct{ err error }
-
-func (e *rolledBackError) Error() string { return e.err.Error() }
-func (e *rolledBackError) Unwrap() error { return e.err }
 
 func restart(service serviceController) error {
 	if err := service.Start(startTimeout); err != nil {

@@ -63,20 +63,28 @@ func queryChannelEvents(ctx context.Context, channel, xpath string, limit int) (
 			}
 			return nil, fmt.Errorf("EvtNext %s: %w", channel, callErr)
 		}
-		for _, handle := range handles[:returned] {
-			xmlText, renderErr := renderEventXML(handle)
+		for i, handle := range handles[:returned] {
+			event, err := renderEvent(handle)
 			evtClose(handle)
-			if renderErr != nil {
-				return nil, renderErr
-			}
-			event, formatErr := formatEventXML(xmlText)
-			if formatErr != nil {
-				return nil, formatErr
+			if err != nil {
+				// Every handle EvtNext returned must be closed, including the unprocessed ones.
+				for _, rest := range handles[i+1 : returned] {
+					evtClose(rest)
+				}
+				return nil, err
 			}
 			events = append(events, event)
 		}
 	}
 	return events, nil
+}
+
+func renderEvent(handle uintptr) (eventLine, error) {
+	xmlText, err := renderEventXML(handle)
+	if err != nil {
+		return eventLine{}, err
+	}
+	return formatEventXML(xmlText)
 }
 
 // renderEventXML renders one event handle as an XML string.
