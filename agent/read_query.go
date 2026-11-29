@@ -134,6 +134,9 @@ func (h *ReadQueryHandlers) Query(ctx context.Context, raw json.RawMessage) (any
 		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "invalid read query parameters"}
 	}
 
+	if result, rpcErr, handled := h.platformQuery(ctx, p); handled {
+		return result, rpcErr
+	}
 	if isGitHubReadQuery(p.Operation) {
 		return h.queryGitHub(ctx, p)
 	}
