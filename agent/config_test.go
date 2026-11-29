@@ -15,9 +15,7 @@ func TestLoadConfig_AppliesSpecDefaults(t *testing.T) {
 		os.Unsetenv(key)
 	}
 	cfg := LoadConfig()
-	if !reflect.DeepEqual(cfg.DefaultShell, []string{"/bin/bash", "-lc"}) {
-		t.Fatalf("DefaultShell = %v", cfg.DefaultShell)
-	}
+	assertPlatformDefaultShell(t, cfg.DefaultShell)
 	if cfg.FinishedProcessTTL != time.Hour {
 		t.Fatalf("FinishedProcessTTL = %v, want 1h", cfg.FinishedProcessTTL)
 	}

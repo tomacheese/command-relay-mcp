@@ -45,11 +45,28 @@ func main() {
 		return
 	}
 
+	cfg := agent.LoadConfig()
+	closeLog := redirectLog(cfg)
+	defer closeLog()
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	if err := runAgent(ctx, agent.LoadConfig()); err != nil {
-		log.Fatalf("agent: %v", err)
+	if err := runAgent(ctx, cfg); err != nil {
+		log.Printf("agent: %v", err)
+		closeLog()
+		os.Exit(1)
 	}
+}
+
+// redirectLog sends the standard logger to cfg.LogFilePath. A log file that
+// cannot be opened is reported on stderr and logging continues there.
+func redirectLog(cfg agent.Config) func() {
+	closer, err := agent.OpenLogFile(cfg.LogFilePath)
+	if err != nil {
+		log.Printf("agent: cannot open log file %q, logging to stderr: %v", cfg.LogFilePath, err)
+		return func() {}
+	}
+	return func() { closer.Close() }
 }
 
 // runAgent connects to the Gateway and serves requests until ctx is

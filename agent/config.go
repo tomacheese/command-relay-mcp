@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"command-relay-mcp/internal/version"
 )
@@ -15,7 +18,7 @@ type Config struct {
 	DeviceID           string
 	DeviceSecret       string
 	GatewayURL         string
-	DefaultShell       []string // e.g. []string{"/bin/bash", "-lc"}
+	DefaultShell       []string // e.g. []string{"/bin/bash", "-lc"} or a PowerShell path on Windows
 	StdoutBufferBytes  int
 	StderrBufferBytes  int
 	FinishedProcessTTL time.Duration
@@ -23,6 +26,8 @@ type Config struct {
 	AgentVersion       string
 	AutoUpdateEnabled  bool
 	AutoUpdateInterval time.Duration
+	// LogFilePath redirects the standard logger to this file when non-empty.
+	LogFilePath string
 }
 
 // LoadConfig reads every Agent setting from the environment, applying
@@ -34,7 +39,7 @@ func LoadConfig() Config {
 		DeviceID:           os.Getenv("DEVICE_ID"),
 		DeviceSecret:       os.Getenv("DEVICE_SECRET"),
 		GatewayURL:         os.Getenv("GATEWAY_URL"),
-		DefaultShell:       parseShellCommand(envOr("DEFAULT_SHELL", "/bin/bash -lc")),
+		DefaultShell:       loadDefaultShell(),
 		StdoutBufferBytes:  envIntOr("STDOUT_BUFFER_BYTES", 4<<20),
 		StderrBufferBytes:  envIntOr("STDERR_BUFFER_BYTES", 4<<20),
 		FinishedProcessTTL: envDurationOr("FINISHED_PROCESS_TTL", time.Hour),
@@ -42,14 +47,66 @@ func LoadConfig() Config {
 		AgentVersion:       version.Version,
 		AutoUpdateEnabled:  envBoolOr("AUTO_UPDATE_ENABLED", true),
 		AutoUpdateInterval: envDurationOr("AUTO_UPDATE_INTERVAL", 6*time.Hour),
+		LogFilePath:        os.Getenv("LOG_FILE_PATH"),
 	}
 }
 
-// parseShellCommand splits a whitespace-separated shell invocation, e.g.
-// "/bin/bash -lc" -> []string{"/bin/bash", "-lc"}. Shell paths containing
-// spaces are not supported — no deployment needs one.
-func parseShellCommand(s string) []string {
-	return strings.Fields(s)
+// parseShellCommand splits a shell invocation into tokens, e.g.
+// "/bin/bash -lc" -> []string{"/bin/bash", "-lc"}. Whitespace separates
+// tokens; a double- or single-quoted section groups characters, including
+// whitespace, into the current token and the quotes themselves are dropped.
+// Backslashes are literal because Windows paths contain them.
+func parseShellCommand(s string) ([]string, error) {
+	var tokens []string
+	var current strings.Builder
+	inToken := false
+	var quote rune
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				current.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote = r
+			inToken = true
+		case unicode.IsSpace(r):
+			if inToken {
+				tokens = append(tokens, current.String())
+				current.Reset()
+				inToken = false
+			}
+		default:
+			current.WriteRune(r)
+			inToken = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated quote in shell command %q", s)
+	}
+	if inToken {
+		tokens = append(tokens, current.String())
+	}
+	return tokens, nil
+}
+
+// loadDefaultShell reads DEFAULT_SHELL, falling back to the platform default
+// when it is unset or cannot be parsed.
+func loadDefaultShell() []string {
+	spec := envOr("DEFAULT_SHELL", defaultShellSpec())
+	shell, err := parseShellCommand(spec)
+	if err == nil && len(shell) > 0 {
+		return shell
+	}
+	if err == nil {
+		err = errors.New("no shell command")
+	}
+	fallback := defaultShellSpec()
+	log.Printf("agent: invalid value for DEFAULT_SHELL=%q, using default %q: %v", spec, fallback, err)
+	shell, _ = parseShellCommand(fallback)
+	return shell
 }
 
 func envOr(key, fallback string) string {
