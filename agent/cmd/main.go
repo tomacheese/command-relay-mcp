@@ -92,15 +92,16 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 
 	mgr.StartGC(ctx, time.Minute)
 	autoUpdate := cfg.AutoUpdateEnabled
-	if reason := selfUpdateBlocker(); autoUpdate && reason != "" {
-		log.Printf("agent: self-update disabled (%s)", reason)
+	blocker := selfUpdateBlocker()
+	if autoUpdate && blocker != "" {
 		autoUpdate = false
 	}
-	selfupdate.Start(ctx, selfupdate.Options{
+	updater := selfupdate.Start(ctx, selfupdate.Options{
 		Enabled:        autoUpdate,
 		Interval:       cfg.AutoUpdateInterval,
 		CurrentVersion: cfg.AgentVersion,
 		ReleasesAPIURL: cfg.AutoUpdateReleasesURL,
+		DisabledReason: blocker,
 	})
 
 	sandboxMgr, sandboxSupported, sandboxReason := setupSandbox(ctx, cfg)
@@ -115,6 +116,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	fileHandlers := agent.NewFileHandlers()
 	readQueryHandlers := agent.NewReadQueryHandlers()
 	tmuxHandlers := agent.NewTmuxHandlers()
+	updateHandlers := agent.NewUpdateHandlers(updater)
 
 	d := agent.NewDispatcher()
 	d.Handle(proto.MethodExecutionList, execHandlers.List)
@@ -132,6 +134,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodProcessTerminate, procHandlers.Terminate)
 	d.Handle(proto.MethodProcessList, procHandlers.List)
 	d.Handle(proto.MethodDevicePing, agent.Ping)
+	d.Handle(proto.MethodUpdateCheck, updateHandlers.Check)
 	d.Handle(proto.MethodFileRead, fileHandlers.Read)
 	d.Handle(proto.MethodFileStat, fileHandlers.Stat)
 	d.Handle(proto.MethodFileList, fileHandlers.List)
@@ -141,7 +144,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
 
 	caps := buildCapabilities(sandboxSupported, sandboxReason, exec.LookPath)
-	conn := agent.NewConnection(cfg, d, caps)
+	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater)
 
 	log.Printf("agent: connecting to %s as device %q", cfg.GatewayURL, cfg.DeviceID)
 	runErr := conn.Run(ctx)

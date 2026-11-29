@@ -29,7 +29,7 @@ type persister struct {
 }
 
 // NewPersistentRegistry loads path (a missing file is an empty registry)
-// and saves after every connect and disconnect. A file that exists but
+// and saves after every connect, disconnect and update status change. A file that exists but
 // cannot be parsed is an error; it is never repaired or overwritten.
 func NewPersistentRegistry(path string) (*Registry, error) {
 	r := NewRegistry()
@@ -44,6 +44,10 @@ func NewPersistentRegistry(path string) (*Registry, error) {
 			d := f.Devices[i]
 			if d.DeviceID == "" {
 				return nil, fmt.Errorf("device registry %s: entry %d has an empty device_id", path, i)
+			}
+			if d.Update != nil {
+				u := d.Update.Sanitized()
+				d.Update = &u
 			}
 			r.known[d.DeviceID] = &d
 		}

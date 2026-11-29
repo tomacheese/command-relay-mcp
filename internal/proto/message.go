@@ -1,12 +1,19 @@
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+	"unicode/utf8"
+)
 
 // Message types identify the kind of JSON payload sent over the wire.
 const (
 	TypeHello    = "hello"
 	TypeRequest  = "request"
 	TypeResponse = "response"
+	// TypeUpdateStatus is an unsolicited Agent-to-Gateway message carrying
+	// the Agent's current auto-update state.
+	TypeUpdateStatus = "update_status"
 )
 
 // Method names identify the RPC being invoked, e.g. "process.read".
@@ -33,6 +40,7 @@ const (
 	MethodTmuxSend         = "tmux.send"
 	MethodTmuxNewSession   = "tmux.new_session"
 	MethodTmuxKillSession  = "tmux.kill_session"
+	MethodUpdateCheck      = "update.check"
 )
 
 // mutatingMethods are the methods that change Agent-side state. If the
@@ -109,6 +117,75 @@ type Capabilities struct {
 	SandboxUnavailableReason string `json:"sandbox_unavailable_reason,omitempty"`
 }
 
+// Auto-update states reported in UpdateStatus.State.
+const (
+	UpdateStateUpToDate = "up_to_date"
+	UpdateStatePending  = "pending"
+	UpdateStateFailed   = "failed"
+	UpdateStateDisabled = "disabled"
+	UpdateStateUnknown  = "unknown"
+)
+
+// MaxUpdateTextBytes bounds UpdateStatus.LatestVersion and LastError.
+const MaxUpdateTextBytes = 512
+
+// UpdateStatus is an Agent's auto-update state.
+type UpdateStatus struct {
+	State         string `json:"state"`
+	LatestVersion string `json:"latest_version,omitempty"`
+	// LastCheckedAt is an RFC 3339 UTC time.
+	LastCheckedAt string `json:"last_checked_at,omitempty"`
+	// LastError is set only while State is UpdateStateFailed.
+	LastError string `json:"last_error,omitempty"`
+}
+
+// Sanitized returns u normalized for storage and output: an unrecognized
+// state becomes unknown, the free-text fields are cut to MaxUpdateTextBytes,
+// LastError survives only for a failed state, and LastCheckedAt survives only
+// when it is a valid RFC 3339 time (re-emitted in UTC).
+func (u UpdateStatus) Sanitized() UpdateStatus {
+	switch u.State {
+	case UpdateStateUpToDate, UpdateStatePending, UpdateStateFailed, UpdateStateDisabled, UpdateStateUnknown:
+	default:
+		u.State = UpdateStateUnknown
+	}
+	u.LatestVersion = truncateUTF8(u.LatestVersion, MaxUpdateTextBytes)
+	u.LastError = truncateUTF8(u.LastError, MaxUpdateTextBytes)
+	if u.State != UpdateStateFailed {
+		u.LastError = ""
+	}
+	if t, err := time.Parse(time.RFC3339, u.LastCheckedAt); err == nil {
+		u.LastCheckedAt = t.UTC().Format(time.RFC3339)
+	} else {
+		u.LastCheckedAt = ""
+	}
+	return u
+}
+
+// truncateUTF8 cuts s to at most max bytes without splitting a rune.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
+// UpdateStatusMessage is the frame of TypeUpdateStatus.
+type UpdateStatusMessage struct {
+	Type   string       `json:"type"`
+	Update UpdateStatus `json:"update"`
+}
+
+// UpdateCheckResult is the result of update.check. Started is false when a
+// check was already running or queued; its outcome shows up in the Agent's
+// UpdateStatus either way.
+type UpdateCheckResult struct {
+	Started bool `json:"started"`
+}
+
 // Hello is the first message an Agent sends after connecting.
 type Hello struct {
 	Type         string       `json:"type"`
@@ -118,6 +195,8 @@ type Hello struct {
 	OS           string       `json:"os"`
 	Arch         string       `json:"arch"`
 	Capabilities Capabilities `json:"capabilities"`
+	// Update is nil for Agents that predate auto-update reporting.
+	Update *UpdateStatus `json:"update,omitempty"`
 }
 
 // Request is a single RPC call multiplexed on the Agent<->Gateway

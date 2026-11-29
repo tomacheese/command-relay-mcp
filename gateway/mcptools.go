@@ -26,6 +26,18 @@ type DeviceSummary struct {
 	LastSeenAt   string             `json:"last_seen_at,omitempty"`
 	AgentVersion string             `json:"agent_version,omitempty"`
 	Capabilities DeviceCapabilities `json:"capabilities"`
+	Update       UpdateSummary      `json:"update"`
+}
+
+// UpdateSummary is a device's auto-update status. State is "unknown" for an
+// Agent that never reported one.
+type UpdateSummary struct {
+	State         string `json:"state"`
+	LatestVersion string `json:"latest_version,omitempty"`
+	// LastCheckedAt is an RFC3339 UTC time.
+	LastCheckedAt string `json:"last_checked_at,omitempty"`
+	// LastError is set only when State is "failed".
+	LastError string `json:"last_error,omitempty"`
 }
 
 type DeviceCapabilities struct {
@@ -51,6 +63,10 @@ func summarizeDevice(d DeviceInfo) DeviceSummary {
 	}
 	if !d.Capabilities.CommandRead {
 		s.Capabilities.Sandbox.Reason = d.Capabilities.SandboxUnavailableReason
+	}
+	s.Update = UpdateSummary{State: proto.UpdateStateUnknown}
+	if d.Update != nil {
+		s.Update = UpdateSummary{State: d.Update.State, LatestVersion: d.Update.LatestVersion, LastCheckedAt: d.Update.LastCheckedAt, LastError: d.Update.LastError}
 	}
 	if !d.Connected {
 		s.LastSeenAt = d.LastSeenAt.UTC().Format(time.RFC3339)
@@ -90,7 +106,7 @@ func deviceCall(ctx context.Context, reg *Registry, deviceID, method string, par
 func NewMCPServer(reg *Registry) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "command-relay-mcp", Version: version.Version}, nil)
 
-	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them). Capabilities of an offline device come from its last connection and may be stale."},
+	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them). It also shows the Agent's auto-update status in update: state (up_to_date, pending, failed, disabled, or unknown for an Agent that does not report it), latest_version, last_checked_at, and last_error when state is failed. Capabilities and update status of an offline device come from its last connection and may be stale."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, DevicesListResult, error) {
 			var out DevicesListResult
 			for _, d := range reg.List() {
@@ -118,6 +134,7 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerFilesystemTools(server, reg)
 	registerReadQueryTools(server, reg)
 	registerTmuxTools(server, reg)
+	registerUpdateTools(server, reg)
 	registerBatchTool(server, reg)
 
 	return server
