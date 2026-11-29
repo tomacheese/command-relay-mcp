@@ -30,6 +30,9 @@ const (
 	MethodFileMove         = "file.move"
 	MethodFileDelete       = "file.delete"
 	MethodDirectoryCreate  = "directory.create"
+	MethodTmuxSend         = "tmux.send"
+	MethodTmuxNewSession   = "tmux.new_session"
+	MethodTmuxKillSession  = "tmux.kill_session"
 )
 
 // mutatingMethods are the methods that change Agent-side state. If the
@@ -45,6 +48,9 @@ var mutatingMethods = map[string]bool{
 	MethodFileMove:         true,
 	MethodFileDelete:       true,
 	MethodDirectoryCreate:  true,
+	MethodTmuxSend:         true,
+	MethodTmuxNewSession:   true,
+	MethodTmuxKillSession:  true,
 }
 
 func IsMutatingMethod(method string) bool { return mutatingMethods[method] }

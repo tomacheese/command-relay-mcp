@@ -68,6 +68,97 @@ func TestMCPServer_DevicesListAndPing(t *testing.T) {
 	}
 }
 
+var tmuxInputToolNames = map[string]bool{"tmux_send": true, "tmux_new_session": true, "tmux_kill_session": true}
+
+func TestMCPServer_TmuxInputToolsAreMutatingAndRouteToAgent(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+
+	transport := &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	found := map[string]*mcp.Tool{}
+	for _, tool := range tools.Tools {
+		if tmuxInputToolNames[tool.Name] {
+			found[tool.Name] = tool
+		}
+	}
+	if len(found) != len(tmuxInputToolNames) {
+		t.Fatalf("tmux input tools listed = %d, want %d", len(found), len(tmuxInputToolNames))
+	}
+	for name, tool := range found {
+		if tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+			t.Errorf("tool %q claims ReadOnlyHint", name)
+		}
+		schemaJSON, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal %q input schema: %v", name, err)
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if err := json.Unmarshal(schemaJSON, &schema); err != nil {
+			t.Fatalf("unmarshal %q input schema: %v", name, err)
+		}
+		if _, ok := schema.Properties["command"]; ok {
+			t.Errorf("tool %q exposes a free-form command input", name)
+		}
+	}
+	if send := found["tmux_send"]; send.Annotations != nil && send.Annotations.DestructiveHint != nil {
+		t.Errorf("tmux_send sets DestructiveHint = %v, want it unset like command_exec", *send.Annotations.DestructiveHint)
+	}
+	if created := found["tmux_new_session"]; created.Annotations == nil || created.Annotations.DestructiveHint == nil || *created.Annotations.DestructiveHint {
+		t.Errorf("tmux_new_session annotations = %+v, want DestructiveHint false", created.Annotations)
+	}
+	if killed := found["tmux_kill_session"]; killed.Annotations == nil || killed.Annotations.DestructiveHint == nil || !*killed.Annotations.DestructiveHint {
+		t.Errorf("tmux_kill_session annotations = %+v, want DestructiveHint true", killed.Annotations)
+	}
+
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "tmux_send",
+		Arguments: map[string]any{
+			"device_id": "pine",
+			"pane_id":   "%3",
+			"steps":     []map[string]any{{"text": "echo hi"}, {"key": "Enter"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool tmux_send: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("tmux_send returned tool error: %+v", result.Content)
+	}
+	var output agent.TmuxSendResult
+	if err := unmarshalStructured(result.StructuredContent, &output); err != nil {
+		t.Fatalf("unmarshal tmux_send result: %v", err)
+	}
+	if output.StepsSent != 2 {
+		t.Fatalf("steps_sent = %d, want 2", output.StepsSent)
+	}
+	if d.lastTmuxMethod != proto.MethodTmuxSend {
+		t.Fatalf("Agent method = %q, want %q", d.lastTmuxMethod, proto.MethodTmuxSend)
+	}
+	if want := `{"pane_id":"%3","steps":[{"text":"echo hi"},{"key":"Enter"}]}`; d.lastTmuxParams != want {
+		t.Fatalf("Agent params = %s, want %s", d.lastTmuxParams, want)
+	}
+}
+
 func TestMCPServer_ReadQueryToolsAreReadOnlyAndRouteToAgent(t *testing.T) {
 	reg := NewRegistry()
 	wsSrv := newFakeAgentServer(t, reg)
@@ -93,7 +184,7 @@ func TestMCPServer_ReadQueryToolsAreReadOnlyAndRouteToAgent(t *testing.T) {
 	}
 	readToolCount := 0
 	for _, tool := range tools.Tools {
-		if strings.HasPrefix(tool.Name, "git_") || strings.HasPrefix(tool.Name, "github_") || strings.HasPrefix(tool.Name, "docker_") || strings.HasPrefix(tool.Name, "systemd_") || strings.HasPrefix(tool.Name, "journal_") || strings.HasPrefix(tool.Name, "tmux_") {
+		if strings.HasPrefix(tool.Name, "git_") || strings.HasPrefix(tool.Name, "github_") || strings.HasPrefix(tool.Name, "docker_") || strings.HasPrefix(tool.Name, "systemd_") || strings.HasPrefix(tool.Name, "journal_") || (strings.HasPrefix(tool.Name, "tmux_") && !tmuxInputToolNames[tool.Name]) {
 			readToolCount++
 			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
 				t.Errorf("tool %q is missing ReadOnlyHint", tool.Name)
@@ -351,6 +442,8 @@ type testDialedDevice struct {
 	ws                  *websocket.Conn
 	lastClientContextID string
 	lastFileReadParams  json.RawMessage
+	lastTmuxMethod      string
+	lastTmuxParams      string
 	lastCommandParams   json.RawMessage
 	lastExecGetParams   json.RawMessage
 }
@@ -401,6 +494,10 @@ func (d *testDialedDevice) serve() {
 			resp.Result = json.RawMessage(`{"execution":{},"process":{"state":"running","exit_code":null,"stdout":"ab","stderr":"","next_stdout_offset":5,"next_stderr_offset":0,"stdout_dropped_bytes":3,"stderr_dropped_bytes":0,"has_more_output":false}}`)
 		case proto.MethodReadQuery:
 			resp.Result = json.RawMessage(`{"stdout":"read query result","exit_code":0}`)
+		case proto.MethodTmuxSend:
+			d.lastTmuxMethod = req.Method
+			d.lastTmuxParams = string(req.Params)
+			resp.Result = json.RawMessage(`{"steps_sent":2}`)
 		case proto.MethodFileWrite:
 			resp.Result = json.RawMessage(`{}`)
 		case proto.MethodFileRead:

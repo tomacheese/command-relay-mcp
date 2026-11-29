@@ -14,18 +14,18 @@ import (
 	"command-relay-mcp/internal/proto"
 )
 
-type fakeTmux struct {
+type fakeTmuxPane struct {
 	history, height int
 	captures        [][]string
 	sizeCalls       int
 }
 
-func (f *fakeTmux) row(i int) string { return "r" + strconv.Itoa(i) }
+func (f *fakeTmuxPane) row(i int) string { return "r" + strconv.Itoa(i) }
 
 // run emulates the two tmux invocations: display-message returns the pane
 // size, capture-pane returns the rows selected by -S/-E (coordinates are
 // relative to the first visible row, -E inclusive, no -E means the last row).
-func (f *fakeTmux) run(t *testing.T) readQueryCommandRunner {
+func (f *fakeTmuxPane) run(t *testing.T) readQueryCommandRunner {
 	return func(_ context.Context, cmd readQueryCommand) (ReadQueryResult, *proto.RPCError) {
 		if cmd.name != "tmux" || len(cmd.args) < 2 || cmd.args[0] != "-N" {
 			t.Fatalf("unexpected command %q %q", cmd.name, cmd.args)
@@ -63,7 +63,7 @@ func (f *fakeTmux) run(t *testing.T) readQueryCommandRunner {
 	}
 }
 
-func queryTmux(t *testing.T, f *fakeTmux, in ReadQueryParams) (ReadQueryResult, *proto.RPCError) {
+func queryTmux(t *testing.T, f *fakeTmuxPane, in ReadQueryParams) (ReadQueryResult, *proto.RPCError) {
 	t.Helper()
 	in.Operation, in.PaneID = readQueryTmuxCapture, "%7"
 	raw, _ := json.Marshal(in)
@@ -79,7 +79,7 @@ func TestReadQueryTmux_PagingCoversEveryRowExactlyOnce(t *testing.T) {
 	const total = history + height
 	for _, pageSize := range []int{1, 5, 7, 20, 50, 51, 100} {
 		t.Run(fmt.Sprintf("page size %d", pageSize), func(t *testing.T) {
-			f := &fakeTmux{history: history, height: height}
+			f := &fakeTmuxPane{history: history, height: height}
 			var got []string
 			in := ReadQueryParams{Lines: pageSize, Order: "oldest"}
 			pages := 0
@@ -113,7 +113,7 @@ func TestReadQueryTmux_PagingCoversEveryRowExactlyOnce(t *testing.T) {
 }
 
 func TestReadQueryTmux_PageCoordinatesAreExact(t *testing.T) {
-	f := &fakeTmux{history: 41, height: 10}
+	f := &fakeTmuxPane{history: 41, height: 10}
 	in := ReadQueryParams{Lines: 20, Order: "oldest"}
 	var cursors []string
 	for i := 0; i < 3; i++ {
@@ -138,7 +138,7 @@ func TestReadQueryTmux_PageCoordinatesAreExact(t *testing.T) {
 }
 
 func TestReadQueryTmux_CursorAtTheEndReturnsAnEmptyPageWithoutCapturing(t *testing.T) {
-	f := &fakeTmux{history: 41, height: 10}
+	f := &fakeTmuxPane{history: 41, height: 10}
 
 	res, rpcErr := queryTmux(t, f, ReadQueryParams{Cursor: "t1:51"})
 
@@ -154,7 +154,7 @@ func TestReadQueryTmux_CursorAtTheEndReturnsAnEmptyPageWithoutCapturing(t *testi
 }
 
 func TestReadQueryTmux_CursorBeyondTheEndIsRejected(t *testing.T) {
-	f := &fakeTmux{history: 41, height: 10}
+	f := &fakeTmuxPane{history: 41, height: 10}
 
 	_, rpcErr := queryTmux(t, f, ReadQueryParams{Cursor: "t1:52"})
 
@@ -167,7 +167,7 @@ func TestReadQueryTmux_CursorBeyondTheEndIsRejected(t *testing.T) {
 }
 
 func TestReadQueryTmux_NewestModeKeepsTheCaptureAndAddsACursor(t *testing.T) {
-	f := &fakeTmux{history: 41, height: 10}
+	f := &fakeTmuxPane{history: 41, height: 10}
 
 	res, rpcErr := queryTmux(t, f, ReadQueryParams{Lines: 20})
 
@@ -229,7 +229,7 @@ func TestReadQueryTmux_RejectsInvalidCursors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeTmux{history: 41, height: 10}
+			f := &fakeTmuxPane{history: 41, height: 10}
 			_, rpcErr := queryTmux(t, f, ReadQueryParams{Cursor: tc.cursor})
 			if rpcErr == nil || rpcErr.Code != proto.ErrInvalidRequest || rpcErr.Message != tc.wantMsg {
 				t.Fatalf("rpcErr = %+v, want invalid_request %q", rpcErr, tc.wantMsg)

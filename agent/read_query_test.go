@@ -108,7 +108,7 @@ func TestBuildReadQueryCommand_UsesFixedReadOperations(t *testing.T) {
 			name: "tmux pane listing is scoped to a session",
 			in:   ReadQueryParams{Operation: readQueryTmuxPanes, Session: "work"},
 			bin:  "tmux",
-			want: []string{"-N", "list-panes", "-s", "-t", "work", "-F", "#{pane_id}\\t#{window_name}\\t#{pane_current_command}\\t#{pane_current_path}"},
+			want: []string{"-N", "list-panes", "-s", "-t", "work", "-F", "#{pane_id}\\t#{window_name}\\t#{pane_current_command}\\t#{pane_current_path}\\t#{pane_dead}"},
 		},
 		{
 			name: "tmux capture uses a pane ID and bounded history",
