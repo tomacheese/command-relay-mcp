@@ -91,7 +91,6 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	mgr := agent.NewManager(backend.NewDefaultBackend(cfg.DefaultShell), cfg.StdoutBufferBytes, cfg.StderrBufferBytes, cfg.FinishedProcessTTL)
 
 	mgr.StartGC(ctx, time.Minute)
-	hist.StartGC(ctx, cfg.HistoryRetention, time.Hour)
 	autoUpdate := cfg.AutoUpdateEnabled
 	if reason := selfUpdateBlocker(); autoUpdate && reason != "" {
 		log.Printf("agent: self-update disabled (%s)", reason)
@@ -105,6 +104,10 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	})
 
 	sandboxMgr, sandboxSupported, sandboxReason := setupSandbox(ctx, cfg)
+
+	hist.StartGC(ctx, cfg.HistoryRetention, time.Hour, func(processID string) bool {
+		return agent.ProcessExists(mgr, sandboxMgr, processID)
+	})
 
 	cmdHandlers := agent.NewCommandHandlers(mgr, sandboxMgr, hist, cfg.DeviceID, 30_000)
 	procHandlers := agent.NewProcessHandlers(mgr, sandboxMgr, hist, cfg.DeviceID)

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -40,5 +41,36 @@ func TestFindProcess_SearchesBothManagers(t *testing.T) {
 	}
 	if _, _, ok := findProcess(mgr, sandboxMgr, "unknown"); ok {
 		t.Fatal("unknown id must not be found")
+	}
+}
+
+func TestProcessExists_TrueForRunningAndExitedRecordsInEitherManager(t *testing.T) {
+	b := backend.NewLinuxBackend([]string{"/bin/bash", "-lc"})
+	mgr := NewManager(b, 1024, 1024, time.Hour)
+	sandboxMgr := NewManager(b, 1024, 1024, time.Hour)
+	running, err := mgr.Start(backend.StartOptions{Command: "sleep 30"})
+	if err != nil {
+		t.Fatalf("Start running: %v", err)
+	}
+	t.Cleanup(func() { mgr.TerminateAll(100) })
+	exited, err := sandboxMgr.Start(backend.StartOptions{Command: "true"})
+	if err != nil {
+		t.Fatalf("Start exited: %v", err)
+	}
+	if _, timedOut := exited.Wait(context.Background()); timedOut {
+		t.Fatal("process did not exit")
+	}
+
+	if !ProcessExists(mgr, sandboxMgr, running.ID) {
+		t.Error("running process must exist")
+	}
+	if !ProcessExists(mgr, sandboxMgr, exited.ID) {
+		t.Error("exited process whose record is not yet discarded must exist")
+	}
+	if ProcessExists(mgr, nil, exited.ID) {
+		t.Error("sandbox process must not exist when sandboxMgr is nil")
+	}
+	if ProcessExists(mgr, sandboxMgr, "unknown") {
+		t.Error("unknown id must not exist")
 	}
 }

@@ -23,7 +23,7 @@ func newAsyncTestHandlers(t *testing.T) (*CommandHandlers, *HistoryStore) {
 	t.Cleanup(func() { hist.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	hist.StartGC(ctx, 48*time.Hour, time.Hour)
+	hist.StartGC(ctx, 48*time.Hour, time.Hour, nil)
 	return NewCommandHandlers(mgr, nil, hist, "pine", 5000), hist
 }
 
@@ -48,6 +48,9 @@ func TestCommandExec_AsyncReturnsBeforeProcessExits(t *testing.T) {
 	}
 	if res.OutputRetentionSeconds != 3600 || res.HistoryRetentionSeconds != 48*3600 {
 		t.Fatalf("retention seconds = %d, %d, want 3600, %d", res.OutputRetentionSeconds, res.HistoryRetentionSeconds, 48*3600)
+	}
+	if res.HistoryError != "" {
+		t.Fatalf("history_error = %q on a successful history write, want empty", res.HistoryError)
 	}
 
 	exec, err := hist.Get(res.ExecutionID)
@@ -74,6 +77,39 @@ func TestCommandExec_AsyncReturnsBeforeProcessExits(t *testing.T) {
 	}
 	if exec.ExitCode == nil || *exec.ExitCode != 0 {
 		t.Fatalf("exit code = %v, want 0", exec.ExitCode)
+	}
+}
+
+func TestCommandExec_AsyncReportsHistoryWriteFailureInsteadOfAnUnresolvableExecutionID(t *testing.T) {
+	h, hist := newAsyncTestHandlers(t)
+	hist.Close() // every history write now fails
+	params, _ := json.Marshal(CommandExecParams{Command: "echo still-runs", Async: true})
+
+	result, rpcErr := h.Exec(context.Background(), params)
+	if rpcErr != nil {
+		t.Fatalf("rpcErr: %+v", rpcErr)
+	}
+	res := result.(CommandExecResult)
+	const wantError = "history write failed; execution_id is not available, use process_read with process_id"
+	if res.ExecutionID != "" || res.HistoryError != wantError {
+		t.Fatalf("execution_id=%q history_error=%q, want empty and %q", res.ExecutionID, res.HistoryError, wantError)
+	}
+	if !res.Async || res.ProcessID == "" || res.OSPID == 0 {
+		t.Fatalf("res = %+v, want a started async process", res)
+	}
+
+	ph := NewProcessHandlers(h.mgr, nil, hist, "pine")
+	raw, _ := json.Marshal(ProcessWaitParams{ProcessID: res.ProcessID, TimeoutMs: 5000})
+	if _, rpcErr := ph.Wait(context.Background(), raw); rpcErr != nil {
+		t.Fatalf("Wait: %+v", rpcErr)
+	}
+	raw, _ = json.Marshal(ProcessReadParams{ProcessID: res.ProcessID})
+	readRes, rpcErr := ph.Read(context.Background(), raw)
+	if rpcErr != nil {
+		t.Fatalf("Read: %+v", rpcErr)
+	}
+	if got := readRes.(ProcessReadResult).Stdout; got != "still-runs\n" {
+		t.Fatalf("process_read stdout = %q, want %q", got, "still-runs\n")
 	}
 }
 

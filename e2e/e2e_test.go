@@ -103,7 +103,7 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	t.Cleanup(func() { hist.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	hist.StartGC(ctx, 24*time.Hour, time.Hour)
+	hist.StartGC(ctx, 24*time.Hour, time.Hour, nil)
 
 	mgr := agent.NewManager(backend.NewDefaultBackend(testShell), 4<<20, 4<<20, time.Hour)
 

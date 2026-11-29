@@ -107,7 +107,7 @@ func TestHistoryStore_PurgeOlderThan(t *testing.T) {
 		t.Fatalf("RecordStart(recent): %v", err)
 	}
 
-	if err := store.PurgeOlderThan(now.Add(-24 * time.Hour)); err != nil {
+	if err := store.PurgeOlderThan(now.Add(-24*time.Hour), nil); err != nil {
 		t.Fatalf("PurgeOlderThan: %v", err)
 	}
 
@@ -116,6 +116,72 @@ func TestHistoryStore_PurgeOlderThan(t *testing.T) {
 	}
 	if _, err := store.Get("recent"); err != nil {
 		t.Fatalf("recent execution was purged: %v", err)
+	}
+}
+
+func TestHistoryStore_PurgeOlderThan_UsesCompletionTimeAndKeepsLiveProcesses(t *testing.T) {
+	store, err := OpenHistoryStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("OpenHistoryStore: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now()
+	cutoff := now.Add(-24 * time.Hour)
+	exit0 := 0
+	start := func(id, processID string, startedAgo time.Duration) {
+		t.Helper()
+		if err := store.RecordStart(ExecutionStart{ExecutionID: id, ProcessID: processID, DeviceID: "pine", Mode: "write", Command: "true", StartedAt: now.Add(-startedAgo)}); err != nil {
+			t.Fatalf("RecordStart(%s): %v", id, err)
+		}
+	}
+	end := func(id string, endedAgo time.Duration) {
+		t.Helper()
+		if err := store.RecordEnd(id, now.Add(-endedAgo), &exit0); err != nil {
+			t.Fatalf("RecordEnd(%s): %v", id, err)
+		}
+	}
+
+	start("running-long", "p-running", 72*time.Hour)
+	start("finished-long-ago", "p-gone1", 72*time.Hour)
+	end("finished-long-ago", 48*time.Hour)
+	start("finished-just-now", "p-gone2", 72*time.Hour)
+	end("finished-just-now", time.Minute)
+	start("crashed", "p-gone3", 72*time.Hour)
+
+	live := func(processID string) bool { return processID == "p-running" }
+	if err := store.PurgeOlderThan(cutoff, live); err != nil {
+		t.Fatalf("PurgeOlderThan: %v", err)
+	}
+
+	for id, wantKept := range map[string]bool{
+		"running-long":      true,
+		"finished-long-ago": false,
+		"finished-just-now": true,
+		"crashed":           false,
+	} {
+		_, err := store.Get(id)
+		if kept := err == nil; kept != wantKept {
+			t.Errorf("execution %s kept=%v, want %v (err=%v)", id, kept, wantKept, err)
+		}
+	}
+}
+
+func TestHistoryStore_PurgeOlderThan_NilLiveTreatsNothingAsLive(t *testing.T) {
+	store, err := OpenHistoryStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("OpenHistoryStore: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.RecordStart(ExecutionStart{ExecutionID: "old", ProcessID: "p", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: time.Now().Add(-72 * time.Hour)}); err != nil {
+		t.Fatalf("RecordStart: %v", err)
+	}
+	if err := store.PurgeOlderThan(time.Now().Add(-24*time.Hour), nil); err != nil {
+		t.Fatalf("PurgeOlderThan: %v", err)
+	}
+	if _, err := store.Get("old"); err == nil {
+		t.Fatal("old execution survived a purge with nil live")
 	}
 }
 

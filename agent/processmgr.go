@@ -80,6 +80,14 @@ func (r *ProcessRecord) Exited() bool {
 	}
 }
 
+// FinishedAt is the instant the process was recorded as exited, or the zero
+// time while it is still running.
+func (r *ProcessRecord) FinishedAt() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.finished
+}
+
 func (r *ProcessRecord) stdin() io.WriteCloser { return r.handle.Stdin() }
 
 // Manager owns every ProcessRecord this Agent has started.

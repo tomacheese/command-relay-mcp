@@ -202,7 +202,8 @@ func registerCommandTools(server *mcp.Server, reg *Registry) {
 		"By default the call waits up to timeout_ms for the command to finish. " +
 		"With async:true it returns immediately with process_id and execution_id (timeout_ms is ignored): " +
 		"poll execution_get with include_output:true, passing back next_stdout_offset/next_stderr_offset, " +
-		"until process.state is \"exited\" and process.has_more_output is false."},
+		"until process.output_complete is true. " +
+		"If the result has history_error instead of execution_id, the process is running but execution_get cannot find it: use process_read with process_id."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in CommandExecToolParams) (*mcp.CallToolResult, agent.CommandExecResult, error) {
 			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodCommandExec, in.toAgentParams(req))
 			if err != nil {
@@ -385,8 +386,9 @@ func registerExecutionTools(server *mcp.Server, reg *Registry) {
 		"With include_output:true the result also carries a process block with the live state (running, exited, or unavailable once the Agent no longer holds the process) " +
 		"and stdout/stderr read from stdout_offset/stderr_offset (default 0), at most max_bytes each. " +
 		"Pass next_stdout_offset/next_stderr_offset back to continue without re-reading bytes; stdout_dropped_bytes/stderr_dropped_bytes count bytes already evicted from the Agent's buffer. " +
-		"The command is finished and fully read when process.state is \"exited\" and process.has_more_output is false. " +
-		"output_retention_seconds is how long after exit the output stays readable and history_retention_seconds is how long the history row is kept.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		"A chunk does not end inside a UTF-8 character that is still arriving (unless max_bytes is smaller than one character), so next_*_offset can be a few bytes short of the chunk end. " +
+		"The command is finished and its output is whole when process.output_complete is true (process.state is \"exited\", has_more_output is false, and no byte was ever evicted from the Agent's buffer); after any eviction it stays false. " +
+		"output_retention_seconds is how long after exit the output stays readable and history_retention_seconds is how long after it finished the history row is kept.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in ExecutionGetToolParams) (*mcp.CallToolResult, agent.ExecutionGetResult, error) {
 			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodExecutionGet, agent.ExecutionGetParams{
 				ExecutionID: in.ExecutionID, IncludeOutput: in.IncludeOutput,
