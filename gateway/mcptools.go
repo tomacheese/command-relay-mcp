@@ -415,6 +415,20 @@ type FileReadToolParams struct {
 	Path     string `json:"path"`
 	Offset   *int64 `json:"offset,omitempty"`
 	MaxBytes *int64 `json:"max_bytes,omitempty"`
+	// Snapshot starts a snapshot at this read; SnapshotID continues one.
+	Snapshot   bool   `json:"snapshot,omitempty"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
+}
+
+type FileUploadToolParams struct {
+	DeviceID            string `json:"device_id"`
+	Path                string `json:"path"`
+	UploadID            string `json:"upload_id"`
+	Offset              *int64 `json:"offset,omitempty"`
+	ContentBase64       string `json:"content_base64,omitempty"`
+	ExpectedChunkSHA256 string `json:"expected_chunk_sha256,omitempty"`
+	Commit              bool   `json:"commit,omitempty"`
+	ExpectedSHA256      string `json:"expected_sha256,omitempty"`
 }
 
 type FileWriteToolParams struct {
@@ -438,9 +452,9 @@ type DirectoryCreateToolParams struct {
 }
 
 func registerFilesystemTools(server *mcp.Server, reg *Registry) {
-	mcp.AddTool(server, &mcp.Tool{Name: "file_read", Description: "Read a file's content as base64. Optional offset and max_bytes (1 to 8388608) read a byte range; without max_bytes the rest of the file must fit in 8 MiB. size is the total file size and has_more reports whether bytes remain after the returned range.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+	mcp.AddTool(server, &mcp.Tool{Name: "file_read", Description: "Read a file's content as base64. Optional offset and max_bytes (1 to 8388608) read a byte range; without max_bytes the rest of the file must fit in 8 MiB. size is the total file size and has_more reports whether bytes remain after the returned range. chunk_sha256 is the SHA-256 of the returned bytes. To pull a large file in chunks without racing a concurrent change, pass snapshot true on the first read and snapshot_id (from the result) with the next offset on each later read; the snapshot ends at the read that reaches the end of the file, which also returns the whole-file sha256. A change made in place fails with snapshot_changed and an idle or finished snapshot with snapshot_expired; start a new one then.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in FileReadToolParams) (*mcp.CallToolResult, agent.FileReadResult, error) {
-			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileRead, agent.FileReadParams{Path: in.Path, Offset: in.Offset, MaxBytes: in.MaxBytes})
+			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileRead, agent.FileReadParams{Path: in.Path, Offset: in.Offset, MaxBytes: in.MaxBytes, Snapshot: in.Snapshot, SnapshotID: in.SnapshotID})
 			if err != nil {
 				return nil, agent.FileReadResult{}, err
 			}
@@ -483,6 +497,18 @@ func registerFilesystemTools(server *mcp.Server, reg *Registry) {
 			return nil, struct{}{}, err
 		})
 
+	mcp.AddTool(server, &mcp.Tool{Name: "file_upload", Description: "Upload a large file in chunks of at most 2 MiB (decoded, sent as base64) that can be resumed. Choose a unique upload_id, then send each chunk with its offset (0 first, then the previous offset plus its length); the chunks build a hidden temporary file .<name>.upload-<upload_id> next to path, and the destination is untouched until a call with commit true replaces it atomically (the last chunk may carry commit, or commit may follow with an empty chunk). Optional expected_chunk_sha256 verifies a chunk, and expected_sha256 (commit only) verifies the whole file and fails with checksum_mismatch, leaving the destination unchanged. The result reports received (the next offset), chunk_sha256, and on commit the whole-file sha256. Re-sending an already applied chunk is harmless. To resume after a failure, call with only path and upload_id (no offset) to get received and the sha256 of the bytes received so far, then continue from there; verify that digest against your own prefix, and use a new upload_id if it differs. Upload files idle for 24 hours are removed by the next upload into the same directory. Only regular destination files are supported."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in FileUploadToolParams) (*mcp.CallToolResult, agent.FileUploadResult, error) {
+			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileUpload, agent.FileUploadParams{Path: in.Path, UploadID: in.UploadID, Offset: in.Offset, ContentBase64: in.ContentBase64, ExpectedChunkSHA256: in.ExpectedChunkSHA256, Commit: in.Commit, ExpectedSHA256: in.ExpectedSHA256})
+			if err != nil {
+				return nil, agent.FileUploadResult{}, err
+			}
+			var out agent.FileUploadResult
+			if err := json.Unmarshal(raw, &out); err != nil {
+				return nil, agent.FileUploadResult{}, err
+			}
+			return nil, out, nil
+		})
 	mcp.AddTool(server, &mcp.Tool{Name: "file_move", Description: "Rename/move a file."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in FileMoveToolParams) (*mcp.CallToolResult, struct{}, error) {
 			_, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileMove, agent.FileMoveParams{From: in.From, To: in.To})

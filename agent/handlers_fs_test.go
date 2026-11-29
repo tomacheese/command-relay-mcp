@@ -389,7 +389,7 @@ func TestFileRead_WholeFileReportsSizeOffsetAndNoMore(t *testing.T) {
 		t.Fatalf("result = %+v, want Size=5 Offset=0 HasMore=false", res)
 	}
 	encoded, _ := json.Marshal(res)
-	if string(encoded) != `{"content_base64":"aGVsbG8=","size":5,"offset":0,"has_more":false}` {
+	if string(encoded) != `{"content_base64":"aGVsbG8=","size":5,"offset":0,"has_more":false,"chunk_sha256":"`+sumHex("hello")+`"}` {
 		t.Fatalf("encoded = %s", encoded)
 	}
 }

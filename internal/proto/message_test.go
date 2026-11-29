@@ -45,6 +45,12 @@ func TestTmuxMethodsAreMutating(t *testing.T) {
 	}
 }
 
+func TestFileUploadIsMutating(t *testing.T) {
+	if !IsMutatingMethod(MethodFileUpload) {
+		t.Errorf("IsMutatingMethod(%q) = false, want true", MethodFileUpload)
+	}
+}
+
 func TestResponseErrorRoundTrip(t *testing.T) {
 	resp := Response{Type: "response", RequestID: "req-1", Error: &RPCError{Code: ErrProcessNotFound, Message: "no such process"}}
 	data, err := json.Marshal(resp)

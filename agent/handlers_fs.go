@@ -12,15 +12,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"command-relay-mcp/internal/proto"
 )
 
-// FileHandlers implements the Filesystem API. It is stateless:
-// filesystem operations are not recorded in HistoryStore, which only
-// tracks command/process executions.
-type FileHandlers struct{}
+// FileHandlers implements the Filesystem API. Filesystem operations are not
+// recorded in HistoryStore, which only tracks command/process executions. The
+// zero value is ready to use; the fields below hold the in-memory state of
+// concurrent uploads and read snapshots.
+type FileHandlers struct {
+	uploadMu    sync.Mutex
+	uploadLocks map[string]*uploadLock
+
+	snapMu    sync.Mutex
+	snapshots map[string]*snapshot
+}
 
 func NewFileHandlers() *FileHandlers { return &FileHandlers{} }
 
@@ -65,6 +73,10 @@ type FileReadParams struct {
 	// rejected instead of being read as "omitted".
 	Offset   *int64 `json:"offset,omitempty"`
 	MaxBytes *int64 `json:"max_bytes,omitempty"`
+	// Snapshot starts a snapshot at this read; SnapshotID continues one. They
+	// are mutually exclusive.
+	Snapshot   bool   `json:"snapshot,omitempty"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
 }
 
 // FileReadResult.Size is the total file size, not the returned length.
@@ -75,6 +87,11 @@ type FileReadResult struct {
 	Size          int64  `json:"size"`
 	Offset        int64  `json:"offset"`
 	HasMore       bool   `json:"has_more"`
+	// ChunkSHA256 covers the returned bytes. SnapshotID is set on snapshot
+	// reads, and SHA256 (the whole file) only on the read that ends one.
+	ChunkSHA256 string `json:"chunk_sha256"`
+	SnapshotID  string `json:"snapshot_id,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
 }
 
 // Read implements file.read.
@@ -83,9 +100,15 @@ func (h *FileHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *pro
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: err.Error()}
 	}
+	if p.Snapshot && p.SnapshotID != "" {
+		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "snapshot and snapshot_id are mutually exclusive"}
+	}
 	path, rpcErr := validatePath(p.Path)
 	if rpcErr != nil {
 		return nil, rpcErr
+	}
+	if p.Snapshot || p.SnapshotID != "" {
+		return h.readWithSnapshot(path, p)
 	}
 	file, err := openForRead(path)
 	if err != nil {
@@ -105,6 +128,7 @@ func (h *FileHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *pro
 		Size:          size,
 		Offset:        offset,
 		HasMore:       offset+int64(len(data)) < size,
+		ChunkSHA256:   digestHex(data),
 	}, nil
 }
 
@@ -409,19 +433,28 @@ func createTempSibling(target string) (*os.File, *proto.RPCError) {
 	return nil, &proto.RPCError{Code: proto.ErrInternal, Message: "cannot choose an unused temporary file name in directory " + filepath.Dir(target)}
 }
 
+// probeWritable refuses an existing target the caller could not write in
+// place. Rename ignores the target's own permissions, so without the probe an
+// atomic replacement would silently overwrite a read-only file.
+func probeWritable(target string) *proto.RPCError {
+	if _, err := os.Stat(target); err != nil {
+		return nil
+	}
+	probe, err := os.OpenFile(target, os.O_WRONLY, 0)
+	if err != nil {
+		return osErrorToRPCError(err)
+	}
+	probe.Close()
+	return nil
+}
+
 // writeAtomic writes data to a synced temp file next to target and renames
 // it into place, so target is either its previous content or the complete
 // new content. An existing target's permission bits are kept; a new file
 // gets 0o644 through the process umask as an in-place create would.
 func writeAtomic(target string, data []byte, expected string) *proto.RPCError {
-	// Rename ignores the target's own permissions, so probe write access to
-	// keep refusing a read-only file as an in-place write would.
-	if _, err := os.Stat(target); err == nil {
-		probe, err := os.OpenFile(target, os.O_WRONLY, 0)
-		if err != nil {
-			return osErrorToRPCError(err)
-		}
-		probe.Close()
+	if rpcErr := probeWritable(target); rpcErr != nil {
+		return rpcErr
 	}
 	tmp, rpcErr := createTempSibling(target)
 	if rpcErr != nil {
