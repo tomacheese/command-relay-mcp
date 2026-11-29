@@ -34,6 +34,11 @@ jobs:
       - name: 🧪 Test
         run: go test -v ./...
 
+      - name: 🪟 Cross-compile for Windows
+        run: |
+          GOOS=windows go build ./...
+          GOOS=windows go vet ./...
+
       - name: Check formatting
         run: |
           go fmt ./...
@@ -45,3 +50,23 @@ jobs:
           sudo install -m 0755 /tmp/command-relay-agent /usr/local/bin/command-relay-agent
           systemd-analyze verify --user deploy/systemd/command-relay-agent.service
           sudo rm -f /usr/local/bin/command-relay-agent
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: 📥 Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 🏗️ Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go.mod"
+
+      - name: 👨🏻‍💻 Install dependencies
+        run: go mod download
+
+      - name: 👀 Vet
+        run: go vet ./...
+
+      - name: 🧪 Test
+        run: go test -v ./...
