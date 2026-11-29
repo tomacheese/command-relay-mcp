@@ -439,7 +439,7 @@ func TestBatchCall_ListsAlongsideEveryExistingTool(t *testing.T) {
 		"file_read", "file_stat", "file_list", "file_write", "file_move", "file_delete", "directory_create",
 		"git_status", "git_diff", "git_log", "github_repo", "github_issue", "github_pull_request",
 		"docker_ps", "docker_inspect", "docker_logs", "systemd_status", "systemd_units", "journal_query",
-		"tmux_sessions", "tmux_panes", "tmux_capture",
+		"tmux_sessions", "tmux_panes", "tmux_capture", "tmux_send", "tmux_new_session", "tmux_kill_session",
 		"batch_call",
 	}
 	slices.Sort(got)

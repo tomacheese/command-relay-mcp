@@ -34,6 +34,17 @@ func TestRequestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTmuxMethodsAreMutating(t *testing.T) {
+	for _, method := range []string{MethodTmuxSend, MethodTmuxNewSession, MethodTmuxKillSession} {
+		if !IsMutatingMethod(method) {
+			t.Errorf("IsMutatingMethod(%q) = false, want true", method)
+		}
+	}
+	if IsMutatingMethod(MethodReadQuery) {
+		t.Errorf("IsMutatingMethod(%q) = true, want false", MethodReadQuery)
+	}
+}
+
 func TestResponseErrorRoundTrip(t *testing.T) {
 	resp := Response{Type: "response", RequestID: "req-1", Error: &RPCError{Code: ErrProcessNotFound, Message: "no such process"}}
 	data, err := json.Marshal(resp)

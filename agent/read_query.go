@@ -125,12 +125,7 @@ func NewReadQueryHandlers() *ReadQueryHandlers {
 // and arguments; caller input is limited to validated paths and selectors.
 func (h *ReadQueryHandlers) Query(ctx context.Context, raw json.RawMessage) (any, *proto.RPCError) {
 	var p ReadQueryParams
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&p); err != nil {
-		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "invalid read query parameters"}
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+	if !decodeStrict(raw, &p) {
 		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "invalid read query parameters"}
 	}
 
@@ -145,6 +140,17 @@ func (h *ReadQueryHandlers) Query(ctx context.Context, raw json.RawMessage) (any
 		return nil, rpcErr
 	}
 	return h.runCommand(ctx, cmd)
+}
+
+// decodeStrict rejects unknown fields and trailing data so a caller cannot
+// smuggle an extra selector past the typed parameters.
+func decodeStrict(raw json.RawMessage, v any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		return false
+	}
+	return decoder.Decode(&struct{}{}) == io.EOF
 }
 
 func isGitHubReadQuery(operation string) bool {
@@ -257,7 +263,7 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 			return cmd, invalidReadQuery("session is invalid")
 		}
 		cmd.name = "tmux"
-		cmd.args = []string{"-N", "list-panes", "-s", "-t", p.Session, "-F", "#{pane_id}\\t#{window_name}\\t#{pane_current_command}\\t#{pane_current_path}"}
+		cmd.args = []string{"-N", "list-panes", "-s", "-t", p.Session, "-F", "#{pane_id}\\t#{window_name}\\t#{pane_current_command}\\t#{pane_current_path}\\t#{pane_dead}"}
 	case readQueryTmuxCapture:
 		if !readQueryPanePattern.MatchString(p.PaneID) {
 			return cmd, invalidReadQuery("pane_id must be a tmux pane ID")
