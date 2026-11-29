@@ -110,6 +110,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	execHandlers := agent.NewExecutionHandlers(hist)
 	fileHandlers := agent.NewFileHandlers()
 	readQueryHandlers := agent.NewReadQueryHandlers()
+	tmuxHandlers := agent.NewTmuxHandlers()
 
 	d := agent.NewDispatcher()
 	d.Handle(proto.MethodExecutionList, execHandlers.List)
@@ -117,6 +118,9 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodCommandExec, cmdHandlers.Exec)
 	d.Handle(proto.MethodCommandRead, cmdHandlers.Read)
 	d.Handle(proto.MethodReadQuery, readQueryHandlers.Query)
+	d.Handle(proto.MethodTmuxSend, tmuxHandlers.Send)
+	d.Handle(proto.MethodTmuxNewSession, tmuxHandlers.NewSession)
+	d.Handle(proto.MethodTmuxKillSession, tmuxHandlers.KillSession)
 	d.Handle(proto.MethodProcessStart, procHandlers.Start)
 	d.Handle(proto.MethodProcessRead, procHandlers.Read)
 	d.Handle(proto.MethodProcessWrite, procHandlers.Write)

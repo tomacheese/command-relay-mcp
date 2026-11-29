@@ -20,10 +20,20 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 - **Git:** `git_status`, `git_diff`, `git_log` read a working tree at a supplied repository path. Status disables optional index locks; diff disables external diff and text conversion.
 - **Docker:** `docker_ps`, `docker_inspect`, `docker_logs` list containers, show selected state and image fields, or read a bounded log tail. Container logs are limited to 500 lines and at most the last seven days.
 - **systemd:** `systemd_status`, `systemd_units`, `journal_query` inspect the current user's services and unit logs. Journal reads are limited to 500 lines and the last 30 days. On a Windows Agent the same tools read the Service Control Manager (`systemd_status`, `systemd_units`) and the System and Application event logs (`journal_query`, matching events whose provider or event data names the service).
-- **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. They return an unsupported error on a Windows Agent.
+- **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. `tmux_panes` lists each pane's ID, window name, current command, current working directory, and a trailing dead flag (`0` for a live pane, `1` for a pane whose program has exited under `remain-on-exit`). They return an unsupported error on a Windows Agent.
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
+
+## tmux input tools
+
+Three tools drive interactive tmux sessions without hand-built `tmux send-keys` shell commands. Unlike the read-only tools they change state, and `tmux_send` types into a pane with the same authority as `command_exec`, so it is not an access-control boundary. They return an unsupported error on a Windows Agent.
+
+- `tmux_send` takes a pane ID from `tmux_panes` (for example `%3`) and an ordered list of `steps`. Each step has exactly one of `text` (typed literally, newlines included, with no shell quoting on the caller side) or `key` (a named key such as `Enter`, `Escape`, `Tab`, `BSpace`, `Up`, `F1`, `C-c`, `M-x`). A request has at most 64 steps, 16384 bytes per text step, and 65536 bytes of text in total. Panes are selected by exact ID only; a missing or dead pane fails with a clear error before anything is sent. Steps are sent one tmux call at a time, so if one fails the error states how many were already sent. Whether the program in the pane acts on every typed line is up to that program.
+- `tmux_new_session` creates a detached session that runs tmux's default shell, optionally in an existing directory `cwd`, and returns the session ID and pane ID. Names may contain letters, digits, underscores, and hyphens, and an existing name is rejected.
+- `tmux_kill_session` kills one session selected by its exact name or its session ID (for example `$1`), together with everything running in it.
+
+Sessions created through the Agent belong to the Agent's process tree, so with the shipped systemd unit (`KillMode=control-group`) they end when the Agent service stops or restarts, including a self-update restart.
 
 ## 🚀 Installation
 
