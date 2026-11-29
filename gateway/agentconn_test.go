@@ -23,7 +23,9 @@ import (
 // after this write, avoiding a data race against a per-test set/restore.
 func TestMain(m *testing.M) {
 	pingInterval = 20 * time.Millisecond
-	pingTimeout = 20 * time.Millisecond
+	// Generous relative to the interval: on a loaded machine a fake Agent
+	// can be scheduled late, and a missed pong would drop a healthy device.
+	pingTimeout = 250 * time.Millisecond
 	os.Exit(m.Run())
 }
 

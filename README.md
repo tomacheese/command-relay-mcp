@@ -39,6 +39,27 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 
 `file_write` in the default truncate mode replaces a regular file atomically: it writes a synced temporary file next to the target and renames it into place, so a failed write leaves the previous content. The directory must be writable, the target keeps its permission bits but not its owner, and a killed Agent can leave a `.<name>.tmp-*` file behind. `expected_sha256` (hex digest of the decoded content) makes the write fail with `checksum_mismatch`, leaving the target unchanged, when the written content differs. Append mode and non-regular targets such as `/dev/null` are written in place.
 
+## Batch calls
+
+`batch_call` runs several independent tool calls in one MCP request and returns one result per call, so a fleet check does not need one round trip per tool and device. Existing tools behave exactly as before.
+
+```json
+{
+  "calls": [
+    {"id": "ps", "tool": "docker_ps", "device_ids": ["pine", "orange", "nuts"]},
+    {"id": "list", "tool": "devices_list"},
+    {"tool": "file_read", "arguments": {"device_id": "pine", "path": "/etc/hostname"}}
+  ],
+  "call_timeout_ms": 30000
+}
+```
+
+- **Entries** are independent and run concurrently (up to 16 at a time). Each has a `tool`, optional `arguments` (validated by that tool's own schema), and an optional caller-chosen `id`. Non-empty `id`s must be unique.
+- **Fan-out:** `device_ids` (or `all_devices: true` for every currently connected device) applies one call to many devices, injecting `device_id` into `arguments`. It is allowed only for read-only tools and `command_exec`, so it multiplies `command_exec` reach to every listed device; `/mcp` has no authentication, so keep it behind network access control.
+- **Results** are in entry order, then target order. Each has `index`, the entry's `id` (if given), `tool`, `device_id` (when known), and `status`: `ok` (with `result`), `error`, or `offline` (with `error.code` and `error.message`). A device that is offline, times out, or fails never discards the other results. The Gateway only knows connected devices, so `offline` is reported for a `device_id` you name; `all_devices` lists only connected ones.
+- **Timeouts:** `call_timeout_ms` (at most 86400000, i.e. 24 hours) bounds each call (reported as `error` with code `timeout`; a timed-out `command_exec` may still be running on the device). Without it a call that never answers keeps the response waiting.
+- **Limits:** at most 100 entries and 300 expanded calls per request; a violating request, a duplicate `id`, or a negative `call_timeout_ms` is rejected before anything runs. An invalid single entry (unknown tool, `batch_call` nested, fan-out of another mutating tool, bad arguments) fails only itself with `invalid_request`.
+
 ## Long-running commands
 
 A synchronous `command_exec` holds the MCP request open until the command exits or `timeout_ms` elapses. For commands that outlast the request lifetime, call `command_exec` with `async: true`: it returns immediately with `process_id` and `execution_id`, and `timeout_ms` does not apply. `command_read` does not support `async`.
