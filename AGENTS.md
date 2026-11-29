@@ -10,9 +10,10 @@
 
 `command-relay-mcp` lets an MCP client run commands, manage processes, and read/write files on remote machines.
 
-- **Agent** (`agent/`, entry `agent/cmd`): runs on each controlled machine, connects out to the Gateway over WebSocket, never listens for inbound connections. Linux only (Landlock sandbox).
+- **Agent** (`agent/`, entry `agent/cmd`): runs on each controlled machine, connects out to the Gateway over WebSocket, never listens for inbound connections. Runs on Linux and Windows; the Landlock sandbox for `command_read` is Linux-only.
 - **Gateway** (`gateway/`, entry `gateway/cmd`): accepts Agent connections and exposes one MCP server (Streamable HTTP at `/mcp`).
-- `internal/proto`: JSON-RPC style messages shared by both sides. `internal/backend`: process backends (plain, and Landlock sandbox for `command_read`). `internal/selfupdate`: Agent auto-update from GitHub Releases. `internal/version`: version string injected via `-ldflags`.
+- `internal/proto`: JSON-RPC style messages shared by both sides. `internal/backend`: process backends (Linux plain and Landlock sandbox for `command_read`, Windows with Job Objects and PowerShell). `internal/selfupdate`: Agent auto-update from GitHub Releases (Linux re-execs in place, Windows runs a detached updater that swaps the binary and rolls back). `internal/winsvc`: Service Control Manager helpers (Windows only). `internal/version`: version string injected via `-ldflags`.
+- OS-specific code lives in `*_linux.go`, `*_windows.go`, `*_unix.go` and `*_other.go` files next to the shared code (for example `agent/cmd/sandbox_linux.go`, `agent/cmd/platform_windows.go`, `agent/read_query_platform_windows.go`). Keep pure helpers in untagged files so they are unit-testable on Linux. Check Windows compilation with `GOOS=windows go build ./... && GOOS=windows go vet ./...`.
 - `e2e/`: end-to-end tests that run a Gateway and a real Agent in-process. `deploy/systemd/`: user-unit for the Agent.
 
 ## Development commands
@@ -27,14 +28,14 @@ gofmt -l .             # CI runs `go fmt ./...` and fails on any diff
 docker build -t command-relay-mcp .   # Gateway image only
 ```
 
-CI (`.github/workflows/build.yml`) also runs `systemd-analyze verify --user` on `deploy/systemd/command-relay-agent.service`. Releases: the Gateway image goes to GHCR and the Agent binary (linux amd64/arm64) is released with GoReleaser (`.goreleaser.yaml`), both under one version tag (`.github/workflows/release.yml`). Do not commit build output; `dist/` is ignored, so build binaries outside the repo or with `-o /tmp/...`.
+CI (`.github/workflows/build.yml`) also runs `systemd-analyze verify --user` on `deploy/systemd/command-relay-agent.service`. Releases: the Gateway image goes to GHCR and the Agent binary (linux amd64/arm64 as tar.gz, windows amd64 as zip) is released with GoReleaser (`.goreleaser.yaml`), both under one version tag (`.github/workflows/release.yml`). Do not commit build output; `dist/` is ignored, so build binaries outside the repo or with `-o /tmp/...`.
 
 ## Configuration
 
 Environment variables, read in `gateway/config.go` and `agent/config.go`.
 
 - Gateway: `MCP_LISTEN_ADDRESS` (default `:8080`), `AGENT_LISTEN_ADDRESS` (default `:8081`), `AGENT_SHARED_SECRET`.
-- Agent: `DEVICE_ID`, `DEVICE_SECRET`, `GATEWAY_URL` (required); `DEFAULT_SHELL`, `STDOUT_BUFFER_BYTES`, `STDERR_BUFFER_BYTES`, `FINISHED_PROCESS_TTL`, `HISTORY_RETENTION`, `AUTO_UPDATE_ENABLED`, `AUTO_UPDATE_INTERVAL` (defaults in `agent/config.go`); `HISTORY_DB_PATH` (default `agent-history.db`, read in `agent/cmd/main.go`; set in the systemd unit).
+- Agent: `DEVICE_ID`, `DEVICE_SECRET`, `GATEWAY_URL` (required); `DEFAULT_SHELL`, `STDOUT_BUFFER_BYTES`, `STDERR_BUFFER_BYTES`, `FINISHED_PROCESS_TTL`, `HISTORY_RETENTION`, `AUTO_UPDATE_ENABLED`, `AUTO_UPDATE_INTERVAL` (defaults in `agent/config.go`); `LOG_FILE_PATH` (default empty = stderr; set by `install` on Windows); `HISTORY_DB_PATH` (default `agent-history.db`, read in `agent/cmd/main.go`; set in the systemd unit and by `install` on Windows). `DEFAULT_SHELL` accepts single or double quotes for paths with spaces and defaults to `/bin/bash -lc` on Linux and to `pwsh`, else `powershell`, on Windows.
 
 ## Conventions
 
