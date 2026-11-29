@@ -1,0 +1,359 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"command-relay-mcp/internal/proto"
+)
+
+// uploadIdleTTL is how long an upload's temp file may sit untouched before a
+// later upload into the same directory deletes it.
+const uploadIdleTTL = 24 * time.Hour
+
+var (
+	uploadIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	uploadTempPattern = regexp.MustCompile(`^\..+\.upload-[A-Za-z0-9_-]{1,64}$`)
+)
+
+type FileUploadParams struct {
+	Path     string `json:"path"`
+	UploadID string `json:"upload_id"`
+	// Offset is a pointer so an omitted offset can mean "report state only".
+	Offset              *int64 `json:"offset,omitempty"`
+	ContentBase64       string `json:"content_base64"`
+	ExpectedChunkSHA256 string `json:"expected_chunk_sha256,omitempty"`
+	Commit              bool   `json:"commit,omitempty"`
+	// ExpectedSHA256 is the hex SHA-256 of the complete file and needs Commit.
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+}
+
+// FileUploadResult.SHA256 covers the whole temp file and is only computed for
+// a state query and on commit, so a large upload does not rehash per chunk.
+type FileUploadResult struct {
+	Received    int64  `json:"received"`
+	ChunkSHA256 string `json:"chunk_sha256"`
+	SHA256      string `json:"sha256,omitempty"`
+	Committed   bool   `json:"committed"`
+}
+
+// uploadLock serializes calls for one temp file. refs counts holders and
+// waiters so the map entry can be dropped once nobody uses it.
+type uploadLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (h *FileHandlers) lockUpload(path string) func() {
+	h.uploadMu.Lock()
+	if h.uploadLocks == nil {
+		h.uploadLocks = make(map[string]*uploadLock)
+	}
+	l := h.uploadLocks[path]
+	if l == nil {
+		l = &uploadLock{}
+		h.uploadLocks[path] = l
+	}
+	l.refs++
+	h.uploadMu.Unlock()
+	l.mu.Lock()
+	return func() { h.releaseUpload(path, l) }
+}
+
+// tryLockUpload fails when another call holds or waits for path.
+func (h *FileHandlers) tryLockUpload(path string) (func(), bool) {
+	h.uploadMu.Lock()
+	if h.uploadLocks == nil {
+		h.uploadLocks = make(map[string]*uploadLock)
+	}
+	if _, busy := h.uploadLocks[path]; busy {
+		h.uploadMu.Unlock()
+		return nil, false
+	}
+	l := &uploadLock{refs: 1}
+	l.mu.Lock()
+	h.uploadLocks[path] = l
+	h.uploadMu.Unlock()
+	return func() { h.releaseUpload(path, l) }, true
+}
+
+func (h *FileHandlers) releaseUpload(path string, l *uploadLock) {
+	l.mu.Unlock()
+	h.uploadMu.Lock()
+	if l.refs--; l.refs == 0 {
+		delete(h.uploadLocks, path)
+	}
+	h.uploadMu.Unlock()
+}
+
+func invalidUpload(format string, args ...any) *proto.RPCError {
+	return &proto.RPCError{Code: proto.ErrInvalidRequest, Message: fmt.Sprintf(format, args...)}
+}
+
+func parseHexDigest(field, value string) (string, *proto.RPCError) {
+	lower := strings.ToLower(value)
+	if decoded, err := hex.DecodeString(lower); err != nil || len(decoded) != sha256.Size {
+		return "", invalidUpload("%s must be 64 hex characters", field)
+	}
+	return lower, nil
+}
+
+// uploadTempPath is the temp file for one upload, next to target so the commit
+// rename stays on one filesystem.
+func uploadTempPath(target, uploadID string) string {
+	dir, base := filepath.Split(target)
+	if runes := []rune(base); len(runes) > maxTempNameBaseRunes {
+		base = string(runes[:maxTempNameBaseRunes])
+	}
+	return filepath.Join(dir, "."+base+".upload-"+uploadID)
+}
+
+// sweepUploads deletes idle upload temp files in dir. It is best effort and
+// skips a file another call is working on.
+func (h *FileHandlers) sweepUploads(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-uploadIdleTTL)
+	for _, e := range entries {
+		if !uploadTempPattern.MatchString(e.Name()) || !e.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		unlock, ok := h.tryLockUpload(path)
+		if !ok {
+			continue
+		}
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
+			os.Remove(path)
+		}
+		unlock()
+	}
+}
+
+func hashFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// Upload implements file.upload: one chunk of a resumable upload, a commit, or
+// a state query. The destination is only touched by the final rename.
+func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *proto.RPCError) {
+	var p FileUploadParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, invalidUpload("%s", err.Error())
+	}
+	if !uploadIDPattern.MatchString(p.UploadID) {
+		return nil, invalidUpload("upload_id must match %s", uploadIDPattern)
+	}
+	if p.Offset == nil {
+		if p.ContentBase64 != "" || p.Commit || p.ExpectedChunkSHA256 != "" || p.ExpectedSHA256 != "" {
+			return nil, invalidUpload("offset is required when content_base64, commit or an expected checksum is given")
+		}
+	} else if *p.Offset < 0 {
+		return nil, invalidUpload("offset must not be negative")
+	}
+	if p.ExpectedSHA256 != "" && !p.Commit {
+		return nil, invalidUpload("expected_sha256 requires commit")
+	}
+	var expectedChunk, expectedFile string
+	var rpcErr *proto.RPCError
+	if p.ExpectedChunkSHA256 != "" {
+		if expectedChunk, rpcErr = parseHexDigest("expected_chunk_sha256", p.ExpectedChunkSHA256); rpcErr != nil {
+			return nil, rpcErr
+		}
+	}
+	if p.ExpectedSHA256 != "" {
+		if expectedFile, rpcErr = parseHexDigest("expected_sha256", p.ExpectedSHA256); rpcErr != nil {
+			return nil, rpcErr
+		}
+	}
+	data, err := base64.StdEncoding.DecodeString(p.ContentBase64)
+	if err != nil {
+		return nil, invalidUpload("content_base64: %s", err.Error())
+	}
+	if int64(len(data)) > proto.MaxFileUploadChunkBytes {
+		return nil, invalidUpload("chunk of %d bytes exceeds the %d byte limit", len(data), proto.MaxFileUploadChunkBytes)
+	}
+	chunkSum := digestHex(data)
+	if expectedChunk != "" && chunkSum != expectedChunk {
+		return nil, checksumMismatch(expectedChunk, chunkSum)
+	}
+	path, rpcErr := validatePath(p.Path)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	target, regular, rpcErr := atomicWriteTarget(path)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	if !regular {
+		return nil, invalidUpload("upload destination %s must be a regular file or not exist", path)
+	}
+
+	h.sweepUploads(filepath.Dir(target))
+	temp := uploadTempPath(target, p.UploadID)
+	unlock := h.lockUpload(temp)
+	defer unlock()
+
+	info, err := os.Lstat(temp)
+	switch {
+	case err == nil && !info.Mode().IsRegular():
+		return nil, invalidUpload("upload temp file %s is not a regular file", temp)
+	case err != nil && !os.IsNotExist(err):
+		return nil, osErrorToRPCError(err)
+	}
+	exists := err == nil
+	var received int64
+	if exists {
+		received = info.Size()
+	}
+
+	if p.Offset == nil {
+		res := FileUploadResult{Received: received, ChunkSHA256: chunkSum, SHA256: digestHex(nil)}
+		if exists {
+			if res.SHA256, err = hashFile(temp); err != nil {
+				return nil, osErrorToRPCError(err)
+			}
+		}
+		return res, nil
+	}
+
+	offset := *p.Offset
+	switch {
+	case !exists && offset > 0:
+		return nil, invalidUpload("unknown upload")
+	case !exists:
+		if rpcErr := createUploadTemp(target, temp); rpcErr != nil {
+			return nil, rpcErr
+		}
+	case offset == received:
+	case offset < received:
+		if rpcErr := checkAppliedChunk(temp, offset, data, received); rpcErr != nil {
+			return nil, rpcErr
+		}
+	default:
+		return nil, offsetMismatch(received)
+	}
+	if offset == received && len(data) > 0 {
+		if rpcErr := appendUploadChunk(temp, data, received); rpcErr != nil {
+			return nil, rpcErr
+		}
+		received += int64(len(data))
+	}
+
+	res := FileUploadResult{Received: received, ChunkSHA256: chunkSum}
+	if !p.Commit {
+		return res, nil
+	}
+	if res.SHA256, err = hashFile(temp); err != nil {
+		return nil, osErrorToRPCError(err)
+	}
+	if expectedFile != "" && res.SHA256 != expectedFile {
+		return nil, checksumMismatch(expectedFile, res.SHA256)
+	}
+	if info, err := os.Stat(target); err == nil {
+		if err := os.Chmod(temp, info.Mode().Perm()); err != nil {
+			return nil, osErrorToRPCError(err)
+		}
+	}
+	if err := renameFile(temp, target); err != nil {
+		return nil, osErrorToRPCError(err)
+	}
+	res.Committed = true
+	return res, nil
+}
+
+func offsetMismatch(received int64) *proto.RPCError {
+	return invalidUpload("offset_mismatch: upload has %d bytes", received)
+}
+
+// createUploadTemp starts an upload. An existing target's content must not be
+// exposed through a looser temp file, so the temp file is 0o600 then; the
+// target's permission bits are applied at commit.
+func createUploadTemp(target, temp string) *proto.RPCError {
+	if rpcErr := probeWritable(target); rpcErr != nil {
+		return rpcErr
+	}
+	mode := os.FileMode(0o644)
+	if _, err := os.Stat(target); err == nil {
+		mode = 0o600
+	}
+	f, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		rpcErr := osErrorToRPCError(err)
+		rpcErr.Message = "cannot create an upload file in directory " + filepath.Dir(target) + ": " + rpcErr.Message
+		return rpcErr
+	}
+	if err := f.Close(); err != nil {
+		return osErrorToRPCError(err)
+	}
+	return nil
+}
+
+// checkAppliedChunk accepts a retried chunk only when the bytes already in the
+// temp file are identical, so a retry can never change the upload.
+func checkAppliedChunk(temp string, offset int64, data []byte, received int64) *proto.RPCError {
+	if offset+int64(len(data)) > received {
+		return offsetMismatch(received)
+	}
+	f, err := os.Open(temp)
+	if err != nil {
+		return osErrorToRPCError(err)
+	}
+	defer f.Close()
+	existing := make([]byte, len(data))
+	if _, err := f.ReadAt(existing, offset); err != nil && !(err == io.EOF && len(data) == 0) {
+		return osErrorToRPCError(err)
+	}
+	if !bytes.Equal(existing, data) {
+		return offsetMismatch(received)
+	}
+	return nil
+}
+
+// appendUploadChunk appends and fsyncs data. A failed append is truncated back
+// so received keeps matching the file size.
+func appendUploadChunk(temp string, data []byte, received int64) *proto.RPCError {
+	// WriteAt instead of O_APPEND: on Windows an append-only handle cannot
+	// truncate or flush.
+	f, err := os.OpenFile(temp, os.O_WRONLY, 0)
+	if err != nil {
+		return osErrorToRPCError(err)
+	}
+	if _, err := f.WriteAt(data, received); err != nil {
+		f.Truncate(received)
+		f.Close()
+		return osErrorToRPCError(err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Truncate(received)
+		f.Close()
+		return osErrorToRPCError(err)
+	}
+	if err := f.Close(); err != nil {
+		return osErrorToRPCError(err)
+	}
+	return nil
+}

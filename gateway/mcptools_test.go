@@ -348,6 +348,85 @@ func TestMCPServer_FileReadForwardsOffsetAndMaxBytes(t *testing.T) {
 	}
 }
 
+func TestMCPServer_FileReadForwardsSnapshotFields(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	for _, args := range []map[string]any{
+		{"device_id": "pine", "path": "/tmp/x", "snapshot": true},
+		{"device_id": "pine", "path": "/tmp/x", "snapshot_id": "abc", "offset": 8},
+	} {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "file_read", Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("file_read(%v): err=%v res=%+v", args, err, res)
+		}
+		var got agent.FileReadParams
+		if err := json.Unmarshal(d.lastFileReadParams, &got); err != nil {
+			t.Fatalf("unmarshal forwarded params %s: %v", d.lastFileReadParams, err)
+		}
+		wantID, _ := args["snapshot_id"].(string)
+		wantSnapshot, _ := args["snapshot"].(bool)
+		if got.Path != "/tmp/x" || got.Snapshot != wantSnapshot || got.SnapshotID != wantID {
+			t.Fatalf("forwarded params = %s, want snapshot=%v snapshot_id=%q", d.lastFileReadParams, wantSnapshot, wantID)
+		}
+	}
+}
+
+func TestMCPServer_FileUploadForwardsParamsAndReturnsResult(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "file_upload", Arguments: map[string]any{
+		"device_id": "pine", "path": "/tmp/big", "upload_id": "u-1", "offset": 8, "content_base64": "YWJj",
+		"expected_chunk_sha256": "cc", "commit": true, "expected_sha256": "ff",
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("file_upload: err=%v res=%+v", err, res)
+	}
+	var got agent.FileUploadParams
+	if err := json.Unmarshal(d.lastFileUploadParams, &got); err != nil {
+		t.Fatalf("unmarshal forwarded params %s: %v", d.lastFileUploadParams, err)
+	}
+	if got.Path != "/tmp/big" || got.UploadID != "u-1" || got.Offset == nil || *got.Offset != 8 || got.ContentBase64 != "YWJj" ||
+		got.ExpectedChunkSHA256 != "cc" || !got.Commit || got.ExpectedSHA256 != "ff" {
+		t.Fatalf("forwarded params = %s", d.lastFileUploadParams)
+	}
+	var out agent.FileUploadResult
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal result %s: %v", raw, err)
+	}
+	if out.Received != 4 || out.ChunkSHA256 != "c" || out.SHA256 != "s" || !out.Committed {
+		t.Fatalf("result = %+v", out)
+	}
+}
+
 func TestMCPServer_AcceptsRequestWithNoCredentials(t *testing.T) {
 	reg := NewRegistry()
 	handler := NewMCPHTTPHandlerNoAuth(reg)
@@ -439,13 +518,14 @@ func TestNewMCPMux_UnrelatedPathGets404(t *testing.T) {
 }
 
 type testDialedDevice struct {
-	ws                  *websocket.Conn
-	lastClientContextID string
-	lastFileReadParams  json.RawMessage
-	lastTmuxMethod      string
-	lastTmuxParams      string
-	lastCommandParams   json.RawMessage
-	lastExecGetParams   json.RawMessage
+	ws                   *websocket.Conn
+	lastClientContextID  string
+	lastFileReadParams   json.RawMessage
+	lastFileUploadParams json.RawMessage
+	lastTmuxMethod       string
+	lastTmuxParams       string
+	lastCommandParams    json.RawMessage
+	lastExecGetParams    json.RawMessage
 }
 
 func newTestDialedDevice(t *testing.T, wsURL, deviceID string) *testDialedDevice {
@@ -500,6 +580,9 @@ func (d *testDialedDevice) serve() {
 			resp.Result = json.RawMessage(`{"steps_sent":2}`)
 		case proto.MethodFileWrite:
 			resp.Result = json.RawMessage(`{}`)
+		case proto.MethodFileUpload:
+			d.lastFileUploadParams = req.Params
+			resp.Result = json.RawMessage(`{"received":4,"chunk_sha256":"c","sha256":"s","committed":true}`)
 		case proto.MethodFileRead:
 			d.lastFileReadParams = req.Params
 			resp.Result = json.RawMessage(`{"content_base64":"aGVsbG8=","size":5}`)

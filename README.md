@@ -39,6 +39,24 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 
 `file_write` in the default truncate mode replaces a regular file atomically: it writes a synced temporary file next to the target and renames it into place, so a failed write leaves the previous content. The directory must be writable, the target keeps its permission bits but not its owner, and a killed Agent can leave a `.<name>.tmp-*` file behind. `expected_sha256` (hex digest of the decoded content) makes the write fail with `checksum_mismatch`, leaving the target unchanged, when the written content differs. Append mode and non-regular targets such as `/dev/null` are written in place.
 
+### Large file transfers
+
+The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carry a large file. `file_upload` and snapshot reads move a file of any size in bounded chunks, verify it with SHA-256, and can be resumed. They need an Agent that supports them: an older Agent answers `file_upload` with `invalid_request: unknown method: file.upload` and returns no `chunk_sha256` or `snapshot_id`.
+
+**Upload.** Choose a unique `upload_id` (1 to 64 characters of `A-Z a-z 0-9 _ -`) and send each chunk of at most 2 MiB with `file_upload`, giving its `offset` (0 first, then the previous offset plus the chunk length). The result's `received` is the next offset and `chunk_sha256` the digest of the chunk sent; an optional `expected_chunk_sha256` rejects a corrupted chunk with `checksum_mismatch`. The chunks accumulate in a temporary file `.<name>.upload-<upload_id>` next to `path`; the destination is not touched until a call with `commit: true` (on the last chunk, or on an empty chunk after it) renames the file into place. `expected_sha256` on the commit call verifies the whole file, and a mismatch fails with `checksum_mismatch` and leaves the destination unchanged. The committed file keeps an existing target's permission bits, and a symlinked destination is followed; a destination that exists but is not a regular file is rejected.
+
+- Re-sending a chunk that was already applied is harmless. A chunk at an offset other than the next one is rejected with `invalid_request` (`offset_mismatch: upload has <N> bytes`), and a call with a non-zero offset for an upload the Agent does not know fails with `unknown upload`.
+- To resume after a failure or Agent restart, call `file_upload` with only `path` and `upload_id`. It returns `received` and `sha256`, the digest of the bytes received so far. Compare it with your own digest of that prefix and continue from `received`, or start over with a new `upload_id` if it differs. After a crash the end of the temporary file can be torn, so always pass `expected_sha256` on commit.
+- Commit hashes the whole file, which takes time for a very large file. If the commit call times out, check the destination with `file_stat` or a snapshot read instead of retrying blindly.
+- A state query for an upload that was already committed returns `received: 0`, the same as an upload that never started.
+- An upload that is not touched for 24 hours is deleted by the next `file_upload` call into the same directory, together with any other idle file there whose name looks like `.<name>.upload-<id>`. Leftovers in a directory that is never uploaded to again stay until removed by hand.
+
+**Download.** To read a large file in chunks without racing a concurrent change, pass `snapshot: true` on the first `file_read` and `snapshot_id` (from the result) with the next `offset` on each later read. Every `file_read` result carries `chunk_sha256`; the read that reaches the end of a snapshot also returns `sha256` of the whole file and ends the snapshot.
+
+- The snapshot holds the file open, so replacing the file with an atomic `file_write` or a rename does not disturb a Linux transfer. A change made in place is detected by comparing size and modification time and fails with `snapshot_changed`; a change that preserves both is not detected, so check the final `sha256` when it matters.
+- A snapshot that is idle for 5 minutes, already finished, or lost to an Agent restart fails with `snapshot_expired`; start a new one and compare `sha256`. An Agent holds at most 16 snapshots.
+- On a Windows Agent an open snapshot blocks `file_write` (truncate mode), `file_move` and `file_delete` of that file until the snapshot ends.
+
 ## tmux input tools
 
 Three tools drive interactive tmux sessions without hand-built `tmux send-keys` shell commands. Unlike the read-only tools they change state, and `tmux_send` types into a pane with the same authority as `command_exec`, so it is not an access-control boundary. They return an unsupported error on a Windows Agent.

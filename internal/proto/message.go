@@ -27,6 +27,7 @@ const (
 	MethodFileStat         = "file.stat"
 	MethodFileList         = "file.list"
 	MethodFileWrite        = "file.write"
+	MethodFileUpload       = "file.upload"
 	MethodFileMove         = "file.move"
 	MethodFileDelete       = "file.delete"
 	MethodDirectoryCreate  = "directory.create"
@@ -45,6 +46,7 @@ var mutatingMethods = map[string]bool{
 	MethodProcessWrite:     true,
 	MethodProcessTerminate: true,
 	MethodFileWrite:        true,
+	MethodFileUpload:       true,
 	MethodFileMove:         true,
 	MethodFileDelete:       true,
 	MethodDirectoryCreate:  true,
@@ -71,9 +73,16 @@ const (
 	// the end of the file exceed MaxFileReadBytes and no max_bytes was
 	// given; no content is returned in that case.
 	ErrFileTooLarge = "file_too_large"
-	// ErrChecksumMismatch is returned by file.write when the written
-	// content does not match expected_sha256; the target is left unchanged.
+	// ErrChecksumMismatch is returned by file.write and file.upload when the
+	// written content does not match an expected checksum; the target is left
+	// unchanged.
 	ErrChecksumMismatch = "checksum_mismatch"
+	// ErrSnapshotChanged is returned by file.read when the file behind a
+	// snapshot was modified in place; the snapshot is closed.
+	ErrSnapshotChanged = "snapshot_changed"
+	// ErrSnapshotExpired is returned by file.read for an unknown, expired or
+	// already closed snapshot_id.
+	ErrSnapshotExpired = "snapshot_expired"
 )
 
 // MaxRPCMessageBytes is the maximum size of a single WebSocket message
@@ -93,6 +102,12 @@ const MaxCommandOutputBytes = 2 << 20 // 2 MiB per stream
 // response. Without max_bytes a larger remainder is rejected with
 // ErrFileTooLarge; with max_bytes it is read as a range.
 const MaxFileReadBytes int64 = 8 << 20 // 8 MiB
+
+// MaxFileUploadChunkBytes caps the raw (pre-base64) bytes of one file.upload
+// chunk. The Gateway's MCP HTTP handler rejects request bodies above 4 MiB, so
+// a base64 chunk must stay well below that, unlike a file.read response, which
+// the limit does not cover.
+const MaxFileUploadChunkBytes int64 = 2 << 20 // 2 MiB
 
 // Capabilities mirrors the "capabilities" object of the hello message.
 type Capabilities struct {
