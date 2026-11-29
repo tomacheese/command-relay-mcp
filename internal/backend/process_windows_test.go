@@ -68,8 +68,18 @@ func TestWindowsBackend_CwdAndEnv(t *testing.T) {
 		Env:     map[string]string{"RELAY_TEST_VALUE": "from-env"},
 	})
 	lines := strings.Fields(strings.ReplaceAll(out, "\r\n", "\n"))
-	if len(lines) != 2 || !strings.EqualFold(lines[0], dir) || lines[1] != "from-env" {
+	if len(lines) != 2 || lines[1] != "from-env" {
 		t.Fatalf("stdout = %q, want cwd %q then from-env", out, dir)
+	}
+	// The temp directory may be spelled with 8.3 short names (RUNNER~1) while
+	// PowerShell reports the long form, so compare the directories themselves.
+	want, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.Stat(lines[0])
+	if err != nil || !os.SameFile(want, got) {
+		t.Fatalf("cwd = %q (err %v), want the same directory as %q", lines[0], err, dir)
 	}
 }
 
