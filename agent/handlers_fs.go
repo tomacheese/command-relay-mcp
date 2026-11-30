@@ -25,6 +25,9 @@ import (
 type FileHandlers struct {
 	uploadMu    sync.Mutex
 	uploadLocks map[string]*uploadLock
+	// uploadTemps holds the temp files this process created or resumed; the
+	// upload sweep deletes nothing else.
+	uploadTemps map[string]struct{}
 
 	snapMu    sync.Mutex
 	snapshots map[string]*snapshot

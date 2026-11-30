@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,14 +20,11 @@ import (
 	"command-relay-mcp/internal/proto"
 )
 
-// uploadIdleTTL is how long an upload's temp file may sit untouched before a
-// later upload into the same directory deletes it.
+// uploadIdleTTL is how long a registered upload temp file may sit untouched
+// before a later upload into the same directory deletes it.
 const uploadIdleTTL = 24 * time.Hour
 
-var (
-	uploadIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	uploadTempPattern = regexp.MustCompile(`^\..+\.upload-[A-Za-z0-9_-]{1,64}$`)
-)
+var uploadIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 type FileUploadParams struct {
 	Path     string `json:"path"`
@@ -120,25 +118,53 @@ func uploadTempPath(target, uploadID string) string {
 	return filepath.Join(dir, "."+base+".upload-"+uploadID)
 }
 
-// sweepUploads deletes idle upload temp files in dir. It is best effort and
-// skips a file another call is working on.
-func (h *FileHandlers) sweepUploads(dir string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
+// registerUploadTemp records a temp file this process created or resumed. The
+// sweep deletes only registered files, so a lookalike file is never removed.
+func (h *FileHandlers) registerUploadTemp(path string) {
+	h.uploadMu.Lock()
+	defer h.uploadMu.Unlock()
+	if h.uploadTemps == nil {
+		h.uploadTemps = make(map[string]struct{})
 	}
-	cutoff := time.Now().Add(-uploadIdleTTL)
-	for _, e := range entries {
-		if !uploadTempPattern.MatchString(e.Name()) || !e.Type().IsRegular() {
-			continue
+	h.uploadTemps[path] = struct{}{}
+}
+
+func (h *FileHandlers) unregisterUploadTemp(path string) {
+	h.uploadMu.Lock()
+	defer h.uploadMu.Unlock()
+	delete(h.uploadTemps, path)
+}
+
+func (h *FileHandlers) registeredUploadTemps(dir string) []string {
+	h.uploadMu.Lock()
+	defer h.uploadMu.Unlock()
+	var paths []string
+	for path := range h.uploadTemps {
+		if filepath.Dir(path) == dir {
+			paths = append(paths, path)
 		}
-		path := filepath.Join(dir, e.Name())
+	}
+	return paths
+}
+
+// sweepUploads deletes idle upload temp files in dir that this process
+// registered. It is best effort and skips a file another call is working on.
+func (h *FileHandlers) sweepUploads(dir string) {
+	cutoff := time.Now().Add(-uploadIdleTTL)
+	for _, path := range h.registeredUploadTemps(dir) {
 		unlock, ok := h.tryLockUpload(path)
 		if !ok {
 			continue
 		}
-		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
-			os.Remove(path)
+		info, err := os.Lstat(path)
+		switch {
+		case os.IsNotExist(err):
+			h.unregisterUploadTemp(path)
+		case err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff):
+			if os.Remove(path) == nil {
+				h.unregisterUploadTemp(path)
+				log.Printf("agent: swept idle upload temp file %q", path)
+			}
 		}
 		unlock()
 	}
@@ -256,6 +282,7 @@ func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *p
 	default:
 		return nil, offsetMismatch(received)
 	}
+	h.registerUploadTemp(temp)
 	if offset == received && len(data) > 0 {
 		if rpcErr := appendUploadChunk(temp, data, received); rpcErr != nil {
 			return nil, rpcErr
@@ -281,6 +308,7 @@ func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *p
 	if err := renameFile(temp, target); err != nil {
 		return nil, osErrorToRPCError(err)
 	}
+	h.unregisterUploadTemp(temp)
 	res.Committed = true
 	return res, nil
 }
