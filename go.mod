@@ -5,7 +5,7 @@ go 1.26.5
 require (
 	github.com/coder/websocket v1.8.15
 	github.com/landlock-lsm/go-landlock v0.11.2
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.63.0
 )
