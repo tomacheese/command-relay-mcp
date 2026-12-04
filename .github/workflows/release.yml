@@ -28,15 +28,19 @@ on:
       - opened
       - synchronize
       - reopened
-      - closed
+  push:
+    branches:
+      - main
+      - master
   merge_group:
 
 concurrency:
   # Without event_name, pull_request and pull_request_target would share a
   # group and cancel each other; including it keeps their cancellation
   # independent.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # push runs get one group per commit and are never cancelled, so every merge is released
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: write
@@ -48,8 +52,8 @@ jobs:
   post-approval-request:
     name: Post approval request
     runs-on: ubuntu-latest
-    # Post the approval request only for fork PRs (not needed on closed).
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && github.event.action != 'closed'
+    # Post the approval request only for fork PRs.
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository
     continue-on-error: true
     permissions:
       issues: write
@@ -82,8 +86,8 @@ jobs:
     needs: post-approval-request
     # Always run, regardless of the post-approval-request result.
     if: always()
-    # Manual approval via the Environment is required only for fork PRs that are not closed.
-    environment: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && github.event.action != 'closed' && 'fork-pr-build' || '' }}
+    # Manual approval via the Environment is required only for fork PRs.
+    environment: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && 'fork-pr-build' || '' }}
     permissions: {}
     steps:
       - name: Approval granted
@@ -92,7 +96,7 @@ jobs:
   docker-ci-gateway:
     name: Docker CI (gateway)
     needs: approval-gate
-    if: always() && needs.approval-gate.result == 'success' && (github.event.action != 'closed' || github.event.pull_request.merged == true)
+    if: always() && needs.approval-gate.result == 'success'
     uses: book000/templates/.github/workflows/reusable-docker.yml@master
     with:
       targets: >-
@@ -100,6 +104,8 @@ jobs:
           { imageName: "tomacheese/command-relay-mcp", context: ".", file: "Dockerfile", packageName: "command-relay-mcp" }
         ]
       # registry: registry.hub.docker.com # default: ghcr.io
+      # Build, push and release only on push; pull request runs only build
+      is-merged: ${{ github.event_name == 'push' }}
       allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository }}
     secrets:
       DOCKER_USERNAME: ${{ github.actor }}
@@ -110,9 +116,11 @@ jobs:
     needs: docker-ci-gateway
     # Starts only after docker-ci-gateway has finished every step
     # (including tag issuance). The tag output is computed even in dry-run
-    # (unmerged) runs, so together with the GoReleaser snapshot decision
+    # (non-push) runs, so together with the GoReleaser snapshot decision
     # (below), needs.docker-ci-gateway.outputs.tag can always be referenced.
-    if: always() && needs.docker-ci-gateway.result == 'success' && (github.event.action != 'closed' || github.event.pull_request.merged == true)
+    # The tag is empty when another run already released this commit (the
+    # duplicate-release guard skipped the release), so skip the Agent too.
+    if: always() && needs.docker-ci-gateway.result == 'success' && needs.docker-ci-gateway.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -121,7 +129,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.merged == true && github.base_ref || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # Do not leave the job token in .git/config, where fork code run by
           # later steps (go test, go mod download) could read it.
           persist-credentials: false
@@ -131,7 +139,7 @@ jobs:
 
       - name: Fetch tags
         # docker-ci-gateway has already pushed the tag for this commit
-        # (on merge only). The Agent only consumes the tag here and never
+        # (on push only). The Agent only consumes the tag here and never
         # issues one itself.
         run: git fetch --tags
 
@@ -149,13 +157,13 @@ jobs:
       - name: GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          # Release with the real tag only once merged. Otherwise (PR
+          # Release with the real tag only on push. Otherwise (PR
           # preview, merge_group) the tag computed by docker-ci-gateway in
           # dry-run was never actually pushed, so stay with a snapshot build.
           # GoReleaser's release.mode defaults to keep-existing, so the body
           # of the GitHub Release that docker-ci-gateway already created for
           # the same tag is kept and only the Agent archives are added.
-          args: release --clean ${{ github.event.pull_request.merged != true && '--skip=validate,publish --snapshot' || '' }}
+          args: release --clean ${{ github.event_name != 'push' && '--skip=validate,publish --snapshot' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
