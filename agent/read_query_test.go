@@ -81,6 +81,48 @@ func TestBuildReadQueryCommand_UsesFixedReadOperations(t *testing.T) {
 			want: []string{"--user", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"},
 		},
 		{
+			name: "systemd status in system scope",
+			in:   ReadQueryParams{Operation: readQuerySystemdStatus, Unit: "cron.service", Scope: "system"},
+			bin:  "systemctl",
+			want: []string{"--system", "show", "--no-pager", "--property=Id,Description,LoadState,ActiveState,SubState,MainPID,ExecMainStatus,ActiveEnterTimestamp", "cron.service"},
+		},
+		{
+			name: "systemd status with explicit user scope matches the default",
+			in:   ReadQueryParams{Operation: readQuerySystemdStatus, Unit: "command-relay-agent.service", Scope: "user"},
+			bin:  "systemctl",
+			want: []string{"--user", "show", "--no-pager", "--property=Id,Description,LoadState,ActiveState,SubState,MainPID,ExecMainStatus,ActiveEnterTimestamp", "command-relay-agent.service"},
+		},
+		{
+			name: "systemd unit listing in system scope",
+			in:   ReadQueryParams{Operation: readQuerySystemdUnits, Scope: "system"},
+			bin:  "systemctl",
+			want: []string{"--system", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"},
+		},
+		{
+			name: "systemd timers default to user scope",
+			in:   ReadQueryParams{Operation: readQuerySystemdTimers},
+			bin:  "systemctl",
+			want: []string{"--user", "list-timers", "--all", "--plain", "--no-legend", "--no-pager"},
+		},
+		{
+			name: "systemd timers in user scope",
+			in:   ReadQueryParams{Operation: readQuerySystemdTimers, Scope: "user"},
+			bin:  "systemctl",
+			want: []string{"--user", "list-timers", "--all", "--plain", "--no-legend", "--no-pager"},
+		},
+		{
+			name: "systemd timers in system scope",
+			in:   ReadQueryParams{Operation: readQuerySystemdTimers, Scope: "system"},
+			bin:  "systemctl",
+			want: []string{"--system", "list-timers", "--all", "--plain", "--no-legend", "--no-pager"},
+		},
+		{
+			name: "journal in system scope",
+			in:   ReadQueryParams{Operation: readQueryJournal, Unit: "cron.service", Since: journalSince, Lines: 40, Scope: "system"},
+			bin:  "journalctl",
+			want: []string{"--system", "--unit", "cron.service", "--since", journalSince, "--lines", "40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
+		},
+		{
 			name: "journal unit and since",
 			in:   ReadQueryParams{Operation: readQueryJournal, Unit: "command-relay-agent.service", Since: journalSince, Lines: 40},
 			bin:  "journalctl",

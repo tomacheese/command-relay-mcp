@@ -74,7 +74,7 @@ func wantTools(t *testing.T, got map[string]proto.ToolSupport, names []string, w
 
 func TestBuildCapabilitiesToolsLinuxWithEverything(t *testing.T) {
 	caps := buildCapabilities("linux", true, "", "", stubLookPath("git", "docker", "tmux", "systemctl", "journalctl"))
-	all := append(append(append([]string{"command_read", "systemd_status", "systemd_units", "journal_query", "device_update_check"}, gitTools...), dockerTools...), tmuxTools...)
+	all := append(append(append([]string{"command_read", "systemd_status", "systemd_units", "systemd_timers", "journal_query", "device_update_check"}, gitTools...), dockerTools...), tmuxTools...)
 	wantTools(t, caps.Tools, all, proto.ToolSupport{Supported: true})
 	if len(caps.Tools) != len(all) {
 		t.Fatalf("Tools has %d entries, want %d: %+v", len(caps.Tools), len(all), caps.Tools)
@@ -87,7 +87,7 @@ func TestBuildCapabilitiesToolsLinuxWithNothing(t *testing.T) {
 	wantTools(t, caps.Tools, gitTools, proto.ToolSupport{Reason: "git not found on PATH"})
 	wantTools(t, caps.Tools, dockerTools, proto.ToolSupport{Reason: "docker not found on PATH"})
 	wantTools(t, caps.Tools, tmuxTools, proto.ToolSupport{Reason: "tmux not found on PATH"})
-	wantTools(t, caps.Tools, []string{"systemd_status", "systemd_units"}, proto.ToolSupport{Reason: "systemctl not found on PATH"})
+	wantTools(t, caps.Tools, []string{"systemd_status", "systemd_units", "systemd_timers"}, proto.ToolSupport{Reason: "systemctl not found on PATH"})
 	wantTools(t, caps.Tools, []string{"journal_query"}, proto.ToolSupport{Reason: "journalctl not found on PATH"})
 	wantTools(t, caps.Tools, []string{"device_update_check"}, proto.ToolSupport{Reason: "auto-update is disabled: dev build"})
 }
@@ -96,6 +96,7 @@ func TestBuildCapabilitiesToolsWindows(t *testing.T) {
 	caps := buildCapabilities("windows", true, "", "", stubLookPath("git", "tmux"))
 	wantTools(t, caps.Tools, tmuxTools, proto.ToolSupport{Reason: "tmux is not available on Windows"})
 	wantTools(t, caps.Tools, []string{"systemd_status", "systemd_units"}, proto.ToolSupport{Supported: true})
+	wantTools(t, caps.Tools, []string{"systemd_timers"}, proto.ToolSupport{Reason: "systemd timers are not available on Windows"})
 	wantTools(t, caps.Tools, []string{"journal_query"}, proto.ToolSupport{Supported: true, Reason: "cursor and order oldest are not supported on Windows"})
 	wantTools(t, caps.Tools, gitTools, proto.ToolSupport{Supported: true})
 	wantTools(t, caps.Tools, dockerTools, proto.ToolSupport{Reason: "docker not found on PATH"})

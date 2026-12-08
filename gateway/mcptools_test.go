@@ -205,8 +205,8 @@ func TestMCPServer_ReadQueryToolsAreReadOnlyAndRouteToAgent(t *testing.T) {
 			}
 		}
 	}
-	if readToolCount != 16 {
-		t.Fatalf("read query tools = %d, want 16", readToolCount)
+	if readToolCount != 17 {
+		t.Fatalf("read query tools = %d, want 17", readToolCount)
 	}
 
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -278,6 +278,50 @@ func TestMCPServer_ScheduledTasksRoutesToDeviceWithLimit(t *testing.T) {
 	}
 	if want := `{"operation":"scheduled_tasks","limit":25}`; d.lastReadQueryParams != want {
 		t.Fatalf("Agent params = %s, want %s", d.lastReadQueryParams, want)
+	}
+}
+
+func TestMCPServer_SystemdScopeIsForwardedOnlyWhenSet(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	cases := []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"systemd_timers", map[string]any{"device_id": "pine", "scope": "system"}, `{"operation":"systemd_timers","scope":"system"}`},
+		{"systemd_timers", map[string]any{"device_id": "pine"}, `{"operation":"systemd_timers"}`},
+		{"systemd_units", map[string]any{"device_id": "pine"}, `{"operation":"systemd_units"}`},
+		{"systemd_units", map[string]any{"device_id": "pine", "scope": "system"}, `{"operation":"systemd_units","scope":"system"}`},
+		{"systemd_status", map[string]any{"device_id": "pine", "unit": "cron.service", "scope": "system"}, `{"operation":"systemd_status","unit":"cron.service","scope":"system"}`},
+		{"journal_query", map[string]any{"device_id": "pine", "unit": "cron.service", "scope": "system"}, `{"operation":"journal_query","unit":"cron.service","scope":"system"}`},
+	}
+	for _, tc := range cases {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err != nil {
+			t.Fatalf("CallTool %s: %v", tc.tool, err)
+		}
+		if result.IsError {
+			t.Fatalf("%s returned tool error: %+v", tc.tool, result.Content)
+		}
+		if d.lastReadQueryParams != tc.want {
+			t.Errorf("%s Agent params = %s, want %s", tc.tool, d.lastReadQueryParams, tc.want)
+		}
 	}
 }
 

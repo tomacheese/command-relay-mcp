@@ -55,6 +55,12 @@ type dockerLogsInput struct {
 type systemdUnitInput struct {
 	DeviceID string `json:"device_id"`
 	Unit     string `json:"unit"`
+	Scope    string `json:"scope,omitempty"`
+}
+
+type systemdScopeInput struct {
+	DeviceID string `json:"device_id"`
+	Scope    string `json:"scope,omitempty"`
 }
 
 type journalQueryInput struct {
@@ -66,6 +72,7 @@ type journalQueryInput struct {
 	Order    string `json:"order,omitempty"`
 	Level    string `json:"level,omitempty"`
 	Channel  string `json:"channel,omitempty"`
+	Scope    string `json:"scope,omitempty"`
 }
 
 type scheduledTasksInput struct {
@@ -127,14 +134,17 @@ func registerReadQueryTools(server *mcp.Server, reg *Registry) {
 	addReadQueryTool(server, reg, "docker_logs", "Read up to 500 log lines (default 100, set by tail) from a container, with since as a Go duration no longer than 168h (default 1h). By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first as one timestamp-ordered stream with stderr merged in; has_more reports that the page was filled.", func(in dockerLogsInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "docker_logs", Container: in.Container, Tail: in.Tail, Since: in.Since, Cursor: in.Cursor, Order: in.Order}
 	})
-	addReadQueryTool(server, reg, "systemd_status", "Read selected status fields for one user systemd unit.", func(in systemdUnitInput) agent.ReadQueryParams {
-		return agent.ReadQueryParams{Operation: "systemd_status", Unit: in.Unit}
+	addReadQueryTool(server, reg, "systemd_status", "Read selected status fields for one systemd unit. scope is user (default) or system and selects the systemd manager; scope has no effect on a Windows Agent. An Agent that predates scope answers invalid_request when scope is set.", func(in systemdUnitInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "systemd_status", Unit: in.Unit, Scope: in.Scope}
 	})
-	addReadQueryTool(server, reg, "systemd_units", "List user systemd service units.", func(in readQueryInput) agent.ReadQueryParams {
-		return agent.ReadQueryParams{Operation: "systemd_units"}
+	addReadQueryTool(server, reg, "systemd_units", "List systemd service units. scope is user (default) or system and selects the systemd manager; scope has no effect on a Windows Agent. An Agent that predates scope answers invalid_request when scope is set.", func(in systemdScopeInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "systemd_units", Scope: in.Scope}
 	})
-	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) of logs from an RFC3339 timestamp within the last 30 days (default 1h ago). A Linux Agent reads one user systemd unit and requires unit. A Windows Agent reads the Event Log: unit is optional (it matches events whose provider or event data names the service), level is a journald priority name (emerg, alert, crit, err, warning, notice, info, debug) meaning that priority or more severe, and channel selects System, Application, Security or Microsoft-Windows-PowerShell/Operational (default System and Application together). level and channel are Windows only. By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first; repeat the same unit, level and channel on every page; has_more reports that the page was filled. A truncated page has no next_cursor: retry with fewer lines.", func(in journalQueryInput) agent.ReadQueryParams {
-		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order, Level: in.Level, Channel: in.Channel}
+	addReadQueryTool(server, reg, "systemd_timers", "List systemd timers (Linux Agents only; a Windows Agent answers unsupported, use scheduled_tasks there). stdout is the text of systemctl list-timers --all without a header: per timer the NEXT, LEFT, LAST and PASSED times, the timer UNIT and the unit it ACTIVATES. scope is user (default) or system. An Agent that predates this tool answers invalid_request: operation is not supported.", func(in systemdScopeInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "systemd_timers", Scope: in.Scope}
+	})
+	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) of logs from an RFC3339 timestamp within the last 30 days (default 1h ago). A Linux Agent reads one systemd unit and requires unit; scope is user (default) or system and selects the journal (scope has no effect on a Windows Agent; reading the system journal needs a user the OS allows to read it, such as one in the adm or systemd-journal group). A Windows Agent reads the Event Log: unit is optional (it matches events whose provider or event data names the service), level is a journald priority name (emerg, alert, crit, err, warning, notice, info, debug) meaning that priority or more severe, and channel selects System, Application, Security or Microsoft-Windows-PowerShell/Operational (default System and Application together). level and channel are Windows only. By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first; repeat the same unit, level and channel on every page; has_more reports that the page was filled. A truncated page has no next_cursor: retry with fewer lines.", func(in journalQueryInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order, Level: in.Level, Channel: in.Channel, Scope: in.Scope}
 	})
 	addReadQueryTool(server, reg, "scheduled_tasks", "List Windows Task Scheduler tasks (Windows Agents only; other Agents answer unsupported). stdout is JSON: per task name, path, state, enabled, last_run_time and next_run_time (null when the task never ran or has no next run), last_result and last_result_hex. limit is 1 to 1000 (default 500), tasks are sorted by path. visible_count is the number of tasks the Agent's account can see, unreadable_folders and unreadable_tasks count what could not be read, and tasks hidden from the account by ACLs are not counted, so no total is available. Task actions and command lines are never returned. An Agent that predates this tool answers invalid_request: operation is not supported.", func(in scheduledTasksInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "scheduled_tasks", Limit: in.Limit}
@@ -188,6 +198,8 @@ func readQueryDeviceID(value any) string {
 	case dockerLogsInput:
 		return in.DeviceID
 	case systemdUnitInput:
+		return in.DeviceID
+	case systemdScopeInput:
 		return in.DeviceID
 	case journalQueryInput:
 		return in.DeviceID
