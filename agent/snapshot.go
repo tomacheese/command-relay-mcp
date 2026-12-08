@@ -31,9 +31,14 @@ type snapshot struct {
 	mtime    time.Time
 	lastUsed time.Time
 	closed   bool
-	// sha256 is the whole-file digest taken when file.download opened the
-	// snapshot; it is empty for snapshots opened by file.read.
+	// sha256 is the whole-file digest taken when file.download or
+	// directory.download opened the snapshot; it is empty for snapshots opened
+	// by file.read.
 	sha256 string
+	// archive marks a directory.download snapshot, whose file is a temporary
+	// archive; cleanup removes that archive once the handle is closed.
+	archive bool
+	cleanup func()
 }
 
 // changed reports whether the file no longer matches the opened version.
@@ -51,14 +56,27 @@ func unreliableSize(path string) *proto.RPCError {
 	return &proto.RPCError{Code: proto.ErrInvalidRequest, Message: path + " has a size that does not match its content and cannot be snapshotted; read it without snapshot"}
 }
 
+// releaseSnapshotLocked closes the handle and then runs cleanup, once: a
+// temporary archive cannot be deleted while it is open on Windows. The caller
+// holds s.mu.
+func releaseSnapshotLocked(s *snapshot) {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.file.Close()
+	if s.cleanup != nil {
+		s.cleanup()
+	}
+}
+
 // closeSnapshotLocked releases the handle and drops the table entry.
 // The caller holds s.mu.
 func (h *FileHandlers) closeSnapshotLocked(id string, s *snapshot) {
 	if s.closed {
 		return
 	}
-	s.closed = true
-	s.file.Close()
+	releaseSnapshotLocked(s)
 	h.snapMu.Lock()
 	delete(h.snapshots, id)
 	h.snapMu.Unlock()
@@ -73,8 +91,7 @@ func (h *FileHandlers) sweepSnapshotsLocked() {
 			continue
 		}
 		if s.lastUsed.Before(cutoff) {
-			s.closed = true
-			s.file.Close()
+			releaseSnapshotLocked(s)
 			delete(h.snapshots, id)
 		}
 		s.mu.Unlock()
@@ -111,20 +128,40 @@ func (h *FileHandlers) openSnapshot(path string) (string, *snapshot, *proto.RPCE
 			return "", nil, unreliableSize(path)
 		}
 	}
+	return h.registerSnapshot(file, path, info, "", false, nil)
+}
+
+func tooManySnapshots() *proto.RPCError {
+	return &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "too many open snapshots"}
+}
+
+// snapshotSlotAvailable lets directory.download fail before it spends a pack
+// on a full table. It is advisory: registerSnapshot re-checks under the lock.
+func (h *FileHandlers) snapshotSlotAvailable() bool {
+	h.snapMu.Lock()
+	defer h.snapMu.Unlock()
+	h.sweepSnapshotsLocked()
+	return len(h.snapshots) < maxSnapshots
+}
+
+// registerSnapshot adds an already opened file to the table. On any error it
+// closes file but never runs cleanup: the caller owns what cleanup would
+// remove.
+func (h *FileHandlers) registerSnapshot(file *os.File, path string, info os.FileInfo, sha256 string, archive bool, cleanup func()) (string, *snapshot, *proto.RPCError) {
 	idBytes := make([]byte, 16)
 	if _, err := rand.Read(idBytes); err != nil {
 		file.Close()
 		return "", nil, &proto.RPCError{Code: proto.ErrInternal, Message: err.Error()}
 	}
 	id := hex.EncodeToString(idBytes)
-	s := &snapshot{file: file, path: path, size: info.Size(), mtime: info.ModTime(), lastUsed: snapshotNow()}
+	s := &snapshot{file: file, path: path, size: info.Size(), mtime: info.ModTime(), lastUsed: snapshotNow(), sha256: sha256, archive: archive, cleanup: cleanup}
 
 	h.snapMu.Lock()
 	defer h.snapMu.Unlock()
 	h.sweepSnapshotsLocked()
 	if len(h.snapshots) >= maxSnapshots {
 		file.Close()
-		return "", nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "too many open snapshots"}
+		return "", nil, tooManySnapshots()
 	}
 	if h.snapshots == nil {
 		h.snapshots = make(map[string]*snapshot)
@@ -207,6 +244,9 @@ func (h *FileHandlers) readWithSnapshot(path string, p FileReadParams) (any, *pr
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.archive {
+			return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "snapshot_id belongs to directory_download"}
+		}
 		if s.path != path {
 			return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "snapshot_id was opened for " + s.path + ", not " + path}
 		}
