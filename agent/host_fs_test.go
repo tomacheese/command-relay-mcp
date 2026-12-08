@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -32,20 +33,20 @@ func waitNotInFlight(t *testing.T, mountPoint string) {
 	t.Fatalf("probe of %q still in flight after 2s", mountPoint)
 }
 
-func TestCollectFilesystemsReturnsSortedResultsWithFSTypeOverride(t *testing.T) {
+func TestCollectFilesystemsReturnsSortedResultsWithMountTableType(t *testing.T) {
 	entries := []mountEntry{
 		{Device: "1:1", MountPoint: "/fs-sorted/b", FSType: "ext4"},
-		{Device: "1:2", MountPoint: "/fs-sorted/a", FSType: "ext4"},
+		{Device: "1:2", MountPoint: "/fs-sorted/a", FSType: "xfs"},
 	}
 	stat := func(mp string) (fsStat, error) {
 		if mp == "/fs-sorted/a" {
-			return fsStat{Total: 100, Free: 40, FSType: "NTFS"}, nil
+			return fsStat{Total: 100, Free: 40}, nil
 		}
 		return fsStat{Total: 200, Free: 50}, nil
 	}
 	got, incomplete := collectFilesystems(entries, stat)
 	want := []proto.HostDisk{
-		{Path: "/fs-sorted/a", FSType: "NTFS", TotalBytes: 100, FreeBytes: 40},
+		{Path: "/fs-sorted/a", FSType: "xfs", TotalBytes: 100, FreeBytes: 40},
 		{Path: "/fs-sorted/b", FSType: "ext4", TotalBytes: 200, FreeBytes: 50},
 	}
 	if incomplete || !reflect.DeepEqual(got, want) {
@@ -72,6 +73,30 @@ func TestCollectFilesystemsDropsErrorsAndZeroCapacityWithoutIncomplete(t *testin
 	want := []proto.HostDisk{{Path: "/fs-drop/ok", FSType: "ext4", TotalBytes: 10, FreeBytes: 5}}
 	if incomplete || !reflect.DeepEqual(got, want) {
 		t.Fatalf("collectFilesystems = %+v incomplete=%v, want %+v incomplete=false", got, incomplete, want)
+	}
+}
+
+// A probe finishing right at the deadline may be reported or not, but a disk
+// must never go missing without disks_incomplete saying so.
+func TestCollectFilesystemsNeverDropsADiskSilentlyAtTheDeadline(t *testing.T) {
+	old := hostFSTimeout
+	hostFSTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { hostFSTimeout = old })
+	stat := func(string) (fsStat, error) {
+		time.Sleep(hostFSTimeout - 2*time.Millisecond)
+		return fsStat{Total: 10, Free: 5}, nil
+	}
+	entries := make([]mountEntry, 40)
+	for i := range entries {
+		entries[i] = mountEntry{Device: fmt.Sprintf("9:%d", i), MountPoint: fmt.Sprintf("/fs-edge/%02d", i), FSType: "ext4"}
+	}
+
+	got, incomplete := collectFilesystems(entries, stat)
+	if len(got) != len(entries) && !incomplete {
+		t.Fatalf("returned %d of %d disks without reporting incomplete", len(got), len(entries))
+	}
+	for _, e := range entries {
+		waitNotInFlight(t, e.MountPoint)
 	}
 }
 

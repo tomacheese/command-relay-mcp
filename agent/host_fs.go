@@ -12,12 +12,10 @@ import (
 // tests can lower it.
 var hostFSTimeout = 5 * time.Second
 
-// fsStat is the capacity of one mount. FSType overrides the mount table's
-// type when the probe learns it itself.
+// fsStat is the capacity of one mount.
 type fsStat struct {
-	Total  uint64
-	Free   uint64
-	FSType string
+	Total uint64
+	Free  uint64
 }
 
 type fsStatFunc func(mountPoint string) (fsStat, error)
@@ -66,24 +64,36 @@ func collectFilesystems(entries []mountEntry, stat fsStatFunc) (disks []proto.Ho
 		}(e)
 	}
 
+	answered := 0
+	add := func(r fsProbeResult) {
+		answered++
+		if r.err != nil || r.stat.Total == 0 {
+			return
+		}
+		disks = append(disks, proto.HostDisk{Path: r.entry.MountPoint, FSType: r.entry.FSType, TotalBytes: r.stat.Total, FreeBytes: r.stat.Free})
+	}
 	timer := time.NewTimer(hostFSTimeout)
 	defer timer.Stop()
-collect:
-	for i := 0; i < started; i++ {
+wait:
+	for answered < started {
 		select {
 		case r := <-results:
-			if r.err != nil || r.stat.Total == 0 {
-				continue
-			}
-			fsType := r.entry.FSType
-			if r.stat.FSType != "" {
-				fsType = r.stat.FSType
-			}
-			disks = append(disks, proto.HostDisk{Path: r.entry.MountPoint, FSType: fsType, TotalBytes: r.stat.Total, FreeBytes: r.stat.Free})
+			add(r)
 		case <-timer.C:
-			incomplete = true
-			break collect
+			// A probe that finished at the deadline is already buffered and
+			// must not be reported as missing.
+			for answered < started {
+				select {
+				case r := <-results:
+					add(r)
+				default:
+					break wait
+				}
+			}
 		}
+	}
+	if answered < started {
+		incomplete = true
 	}
 	sort.Slice(disks, func(i, j int) bool { return disks[i].Path < disks[j].Path })
 	return disks, incomplete

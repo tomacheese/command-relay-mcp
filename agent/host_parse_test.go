@@ -107,6 +107,20 @@ func TestParseMountInfoKeepsOptionalFieldsAndFirstDeviceMount(t *testing.T) {
 	}
 }
 
+func TestParseMountInfoKeepsOnlyTheVisibleMountAtAPath(t *testing.T) {
+	got, err := parseMountInfo("30 1 8:1 / /data rw - ext4 /dev/sda1 rw\n31 1 8:2 / /data rw - xfs /dev/sdb1 rw\n32 1 8:3 / /other rw - ext4 /dev/sdc1 rw\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []mountEntry{
+		{Device: "8:2", MountPoint: "/data", FSType: "xfs"},
+		{Device: "8:3", MountPoint: "/other", FSType: "ext4"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseMountInfo = %+v, want %+v (the hidden 8:1 mount must not appear)", got, want)
+	}
+}
+
 func TestParseMountInfoRejectsMalformedLines(t *testing.T) {
 	for _, bad := range []string{"36 35 98:0 /mnt1 /mnt2 rw\n", "36 35 98:0 /mnt1 /mnt2 rw - \n", "garbage\n"} {
 		if _, err := parseMountInfo(bad); err == nil {

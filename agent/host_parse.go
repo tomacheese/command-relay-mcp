@@ -114,12 +114,12 @@ func parseOSRelease(data string) (name, versionID string) {
 
 // parseMountInfo reads /proc/self/mountinfo. The layout is
 // "id parent major:minor root mountpoint options [optional...] - fstype source superoptions".
-// Pseudo filesystems are dropped, then repeated devices (bind mounts,
-// btrfs subvolumes) keep their first mount point. The result is sorted by
-// mount point.
+// Pseudo filesystems are dropped. When several mounts share one path only the
+// last, the one that is visible, is kept, because statfs on that path
+// describes it. Then repeated devices (bind mounts, btrfs subvolumes) keep
+// their first mount point. The result is sorted by mount point.
 func parseMountInfo(data string) ([]mountEntry, error) {
-	var entries []mountEntry
-	seen := map[string]bool{}
+	var all []mountEntry
 	for _, line := range strings.Split(data, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -139,12 +139,21 @@ func parseMountInfo(data string) ([]mountEntry, error) {
 		if pseudoFilesystems[fsType] {
 			continue
 		}
-		device := fields[2]
-		if seen[device] {
+		all = append(all, mountEntry{Device: fields[2], MountPoint: unescapeMountField(fields[4]), FSType: fsType})
+	}
+
+	lastAtPath := map[string]int{}
+	for i, e := range all {
+		lastAtPath[e.MountPoint] = i
+	}
+	var entries []mountEntry
+	seenDevice := map[string]bool{}
+	for i, e := range all {
+		if lastAtPath[e.MountPoint] != i || seenDevice[e.Device] {
 			continue
 		}
-		seen[device] = true
-		entries = append(entries, mountEntry{Device: device, MountPoint: unescapeMountField(fields[4]), FSType: fsType})
+		seenDevice[e.Device] = true
+		entries = append(entries, e)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].MountPoint < entries[j].MountPoint })
 	return entries, nil
