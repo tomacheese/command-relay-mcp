@@ -277,6 +277,7 @@ func TestDirectoryDownload_CleanupOnEveryRelease(t *testing.T) {
 func TestDirectoryDownload_SnapshotKindsAreNotInterchangeable(t *testing.T) {
 	useArchiveTempDir(t)
 	h := &FileHandlers{}
+	defer releaseSnapshotsAtCleanup(t, h)
 	src := tempRoot(t)
 	writeTree(t, src, map[string]string{"a.txt": "alpha"})
 	start := mustStartDir(t, h, src, 1<<30)
@@ -344,6 +345,7 @@ func TestDirectoryDownload_ParameterValidation(t *testing.T) {
 func TestDirectoryDownload_FullSnapshotTableFailsBeforePacking(t *testing.T) {
 	tempDir := useArchiveTempDir(t)
 	h := &FileHandlers{}
+	defer releaseSnapshotsAtCleanup(t, h)
 	file := writeTemp(t, t.TempDir(), "f.bin", "hello")
 	for i := 0; i < maxSnapshots; i++ {
 		mustDownload(t, h, FileDownloadParams{Path: file})

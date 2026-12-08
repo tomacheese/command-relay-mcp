@@ -33,6 +33,23 @@ func registerArchiveSnapshot(t *testing.T, h *FileHandlers, dirPath string) (id 
 	return id, s, cleanups, closedAtCleanup
 }
 
+// releaseSnapshotsAtCleanup closes every open snapshot at test cleanup. Call it
+// after the test created the directories that hold the snapshotted files:
+// cleanups run in reverse order of registration.
+func releaseSnapshotsAtCleanup(t *testing.T, h *FileHandlers) {
+	t.Helper()
+	t.Cleanup(func() {
+		h.snapMu.Lock()
+		defer h.snapMu.Unlock()
+		for id, s := range h.snapshots {
+			s.mu.Lock()
+			releaseSnapshotLocked(s)
+			s.mu.Unlock()
+			delete(h.snapshots, id)
+		}
+	})
+}
+
 func TestSnapshotCleanup_RunsOnceAfterCloseOnRelease(t *testing.T) {
 	h := &FileHandlers{}
 	id, s, cleanups, closedAtCleanup := registerArchiveSnapshot(t, h, "/dir")
@@ -73,6 +90,7 @@ func TestSnapshotRegister_FullTableClosesFileWithoutCleanup(t *testing.T) {
 	for i := 0; i < maxSnapshots; i++ {
 		registerArchiveSnapshot(t, h, "/dir")
 	}
+	releaseSnapshotsAtCleanup(t, h)
 	if h.snapshotSlotAvailable() {
 		t.Fatal("snapshotSlotAvailable = true with a full table")
 	}
@@ -98,6 +116,7 @@ func TestSnapshotKinds_AreNotInterchangeable(t *testing.T) {
 	h := &FileHandlers{}
 	dir := t.TempDir()
 	archiveID, _, _, _ := registerArchiveSnapshot(t, h, dir)
+	defer releaseSnapshotsAtCleanup(t, h)
 
 	_, rpcErr := readFileRPC(t, h, FileReadParams{Path: dir, SnapshotID: archiveID})
 	if rpcErr == nil || rpcErr.Code != proto.ErrInvalidRequest || rpcErr.Message != "snapshot_id belongs to directory_download" {

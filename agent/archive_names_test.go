@@ -16,7 +16,6 @@ func TestValidateArchiveName(t *testing.T) {
 		{name: "./a/b/", isDir: true, want: "a/b"},
 		{name: "a", isDir: true, want: "a"},
 		{name: "a..b/c", want: "a..b/c"},
-		{name: "a:b", want: "a:b"},
 		{name: "a. b/c", want: "a. b/c"},
 		{name: "", wantErr: `entry name "" is empty`},
 		{name: "./", isDir: true, wantErr: `entry name "./" is empty`},

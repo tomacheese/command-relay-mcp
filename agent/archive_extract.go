@@ -136,6 +136,9 @@ func extractFile(ctx context.Context, tr *tar.Reader, hdr *tar.Header, dest stri
 	}
 	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
+		if _, statErr := os.Lstat(dest); statErr == nil {
+			return archiveError(proto.ErrInvalidRequest, "entry %q collides with another entry: %v", hdr.Name, err)
+		}
 		return entryError(hdr.Name, err)
 	}
 	for remaining := hdr.Size; remaining > 0; {
