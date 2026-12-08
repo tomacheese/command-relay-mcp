@@ -61,4 +61,12 @@ func TestMCPServer_JournalQuerySchemaExposesWindowsFilters(t *testing.T) {
 	if strings.Contains(journal.Description, "unsupported on a Windows Agent") {
 		t.Errorf("description still says cursor and order are unsupported on Windows: %q", journal.Description)
 	}
+	for _, stale := range []string{"requires unit", "reads one user systemd unit", "level and channel are Windows only"} {
+		if strings.Contains(journal.Description, stale) {
+			t.Errorf("description still contains %q: %q", stale, journal.Description)
+		}
+	}
+	if !strings.Contains(journal.Description, "channel is Windows only") {
+		t.Errorf("description does not say channel is Windows only: %q", journal.Description)
+	}
 }
