@@ -150,6 +150,11 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	hostHandlers := agent.NewHostHandlers(func() (*bool, *bool) { return &hasDocker, &hasTmux })
 	d.Handle(proto.MethodHostOverview, hostHandlers.Overview)
 	d.Handle(proto.MethodProcessSnapshot, hostHandlers.ProcessSnapshot)
+	networkHandlers := agent.NewNetworkHandlers()
+	d.Handle(proto.MethodNetworkDNSLookup, networkHandlers.DNSLookup)
+	d.Handle(proto.MethodNetworkTCPProbe, networkHandlers.TCPProbe)
+	d.Handle(proto.MethodNetworkHTTPProbe, networkHandlers.HTTPProbe)
+	d.Handle(proto.MethodNetworkListeningPorts, networkHandlers.ListeningPorts)
 	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true, Docker: &hasDocker, Tmux: &hasTmux,
 		Tools: map[string]proto.ToolSupport{
 			"command_read": {Supported: sandboxSupported, Reason: "e2e sandbox reason"},

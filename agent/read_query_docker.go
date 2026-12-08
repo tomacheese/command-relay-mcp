@@ -151,6 +151,31 @@ func finishDockerResult(p ReadQueryParams, result ReadQueryResult) ReadQueryResu
 	return result
 }
 
+// finishDockerStatsResult keeps the first Limit lines of a successful run and
+// flags the cut as stdout_truncated. A final line without a newline (cut by the
+// byte cap) counts as a line. Failed and timed-out runs are returned unchanged.
+func finishDockerStatsResult(p ReadQueryParams, result ReadQueryResult) ReadQueryResult {
+	if result.ExitCode == nil || *result.ExitCode != 0 || result.TimedOut {
+		return result
+	}
+	limit, _ := boundedInteger(p.Limit, readQueryDefaultLines, readQueryMaxLines)
+	end, lines := 0, 0
+	for lines < limit {
+		next := strings.IndexByte(result.Stdout[end:], '\n')
+		if next < 0 {
+			return result
+		}
+		end += next + 1
+		lines++
+	}
+	if end == len(result.Stdout) {
+		return result
+	}
+	result.Stdout = result.Stdout[:end]
+	result.StdoutTruncated = true
+	return result
+}
+
 // lastCompleteAt is the timestamp of the last complete line of a truncated
 // stream, or the zero time when none survived. Lines at or after it may be
 // missing a tie-mate cut off with the tail, so a page must stop before it.

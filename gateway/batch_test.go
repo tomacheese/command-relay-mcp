@@ -435,13 +435,13 @@ func TestBatchCall_ListsAlongsideEveryExistingTool(t *testing.T) {
 		got = append(got, tool.Name)
 	}
 	want := []string{
-		"devices_list", "device_ping", "device_update_check", "host_overview", "process_snapshot", "command_exec", "command_read",
+		"devices_list", "device_ping", "device_update_check", "host_overview", "process_snapshot", "dns_lookup", "tcp_probe", "http_probe", "listening_ports", "command_exec", "command_read",
 		"process_start", "process_read", "process_write", "process_wait", "process_terminate", "process_list", "host_processes",
 		"execution_list", "execution_get", "execution_wait",
 		"file_read", "file_stat", "file_list", "file_write", "file_upload", "file_download", "directory_download", "archive_upload", "file_move", "file_delete", "directory_create",
 		"file_search", "content_grep",
 		"git_status", "git_diff", "git_log", "github_repo", "github_issue", "github_pull_request",
-		"docker_ps", "docker_inspect", "docker_logs", "systemd_status", "systemd_units", "journal_query", "scheduled_tasks",
+		"docker_ps", "docker_inspect", "docker_logs", "docker_stats", "docker_compose_ls", "systemd_status", "systemd_units", "journal_query", "scheduled_tasks",
 		"tmux_sessions", "tmux_panes", "tmux_capture", "tmux_wait", "tmux_send", "tmux_new_session", "tmux_kill_session",
 		"batch_call",
 	}

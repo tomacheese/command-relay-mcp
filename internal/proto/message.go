@@ -51,6 +51,11 @@ const (
 	MethodUpdateCheck       = "update.check"
 	MethodHostOverview      = "host.overview"
 	MethodProcessSnapshot   = "process.snapshot"
+
+	MethodNetworkDNSLookup      = "network.dns_lookup"
+	MethodNetworkTCPProbe       = "network.tcp_probe"
+	MethodNetworkHTTPProbe      = "network.http_probe"
+	MethodNetworkListeningPorts = "network.listening_ports"
 )
 
 // mutatingMethods are the methods that change Agent-side state. If the
