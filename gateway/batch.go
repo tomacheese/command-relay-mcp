@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -103,7 +104,7 @@ type plannedCall struct {
 	done     bool
 }
 
-func registerBatchTool(server *mcp.Server, reg *Registry) {
+func registerBatchTool(server, dispatch *mcp.Server, reg *Registry, audit *AuditLog) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: batchToolName,
 		Description: "Run several independent tool calls in one request and get one result per call. " +
@@ -111,12 +112,16 @@ func registerBatchTool(server *mcp.Server, reg *Registry) {
 			"each device gets its own result, with an explicit offline status for devices that are not connected. " +
 			"Results carry the entry's optional id and its index. Single calls of every tool are unchanged.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in BatchCallParams) (*mcp.CallToolResult, BatchCallResult, error) {
-		out, err := runBatch(ctx, server, reg, in)
+		clientName := auditClientName(req.ClientInfo(), requestHeader(req.Extra))
+		out, err := runBatch(ctx, dispatch, reg, audit, clientName, in)
 		return nil, out, err
 	})
 }
 
-func runBatch(ctx context.Context, server *mcp.Server, reg *Registry, in BatchCallParams) (BatchCallResult, error) {
+// runBatch writes one audit record per expanded call, under clientName,
+// because the calls reach dispatch through an in-memory client whose own
+// identity says nothing about the real caller.
+func runBatch(ctx context.Context, dispatch *mcp.Server, reg *Registry, audit *AuditLog, clientName string, in BatchCallParams) (BatchCallResult, error) {
 	if err := validateBatch(in); err != nil {
 		return BatchCallResult{}, err
 	}
@@ -124,7 +129,7 @@ func runBatch(ctx context.Context, server *mcp.Server, reg *Registry, in BatchCa
 	// Dispatching through an in-memory client reuses each tool's handler and
 	// input-schema validation, so a batched call cannot diverge from a direct one.
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	serverSession, err := dispatch.Connect(ctx, serverTransport, nil)
 	if err != nil {
 		return BatchCallResult{}, fmt.Errorf("batch: connect in-memory server session: %w", err)
 	}
@@ -154,6 +159,12 @@ func runBatch(ctx context.Context, server *mcp.Server, reg *Registry, in BatchCa
 
 	timeout := time.Duration(in.CallTimeoutMs) * time.Millisecond
 	items := make([]BatchCallItem, len(calls))
+	starts := make([]time.Time, len(calls))
+	durations := make([]time.Duration, len(calls))
+	batchStart := time.Now()
+	for i := range starts {
+		starts[i] = batchStart
+	}
 	sem := make(chan struct{}, batchConcurrency)
 	var wg sync.WaitGroup
 	for i := range calls {
@@ -171,10 +182,24 @@ func runBatch(ctx context.Context, server *mcp.Server, reg *Registry, in BatchCa
 				items[i] = failedItem(calls[i], proto.ErrTimeout, "batch canceled before the call was dispatched")
 				return
 			}
+			starts[i] = time.Now()
 			items[i] = dispatchCall(ctx, session, reg, calls[i], timeout)
+			durations[i] = time.Since(starts[i])
 		}()
 	}
 	wg.Wait()
+
+	for i, item := range items {
+		args, _ := json.Marshal(calls[i].args)
+		code := ""
+		if item.Status != batchStatusOK {
+			code = batchCodeToolError
+			if item.Error != nil {
+				code = item.Error.Code
+			}
+		}
+		audit.Record(newAuditRecord(starts[i], durations[i], clientName, item.Tool, args, code))
+	}
 
 	counts := map[string]int{}
 	for _, item := range items {
@@ -236,7 +261,7 @@ func failedItem(c plannedCall, code, message string) BatchCallItem {
 func expandEntry(reg *Registry, readOnly map[string]bool, index int, e BatchCallEntry) []plannedCall {
 	base := BatchCallItem{Index: index, ID: e.ID, Tool: e.Tool}
 	invalid := func(format string, args ...any) []plannedCall {
-		c := plannedCall{item: base, done: true}
+		c := plannedCall{item: base, done: true, args: e.Arguments}
 		c.item = failedItem(c, proto.ErrInvalidRequest, fmt.Sprintf(format, args...))
 		return []plannedCall{c}
 	}
