@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +24,18 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// tempRoot returns a temp directory with symlinks resolved, because the search
+// tools report resolved paths (Windows expands 8.3 short names such as
+// RUNNER~1).
+func tempRoot(t *testing.T) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }
 
 func mustSymlink(t *testing.T, target, link string) {
@@ -50,7 +63,7 @@ func searchPaths(res FileSearchResult) []string {
 }
 
 func TestFileSearch_MatchesRegularFilesByBaseName(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{
 		"a.conf":         "1",
 		"sub/b.conf":     "22",
@@ -89,7 +102,7 @@ func TestFileSearch_NoMatchesIsEmptySliceNotNull(t *testing.T) {
 }
 
 func TestFileSearch_MaxResultsTruncatesOnlyWhenMoreExist(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "", "b.txt": "", "c.txt": ""})
 
 	res, _ := runSearch(t, FileSearchParams{Root: root, NamePattern: "*.txt", MaxResults: int64Ptr(3)})
@@ -104,7 +117,7 @@ func TestFileSearch_MaxResultsTruncatesOnlyWhenMoreExist(t *testing.T) {
 }
 
 func TestFileSearch_InvalidInputIsInvalidRequest(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"f.txt": ""})
 	tooLong := strings.Repeat("a", 256)
 	cases := []struct {
@@ -114,7 +127,7 @@ func TestFileSearch_InvalidInputIsInvalidRequest(t *testing.T) {
 	}{
 		{"empty root", FileSearchParams{NamePattern: "*"}, "path must not be empty"},
 		{"nul root", FileSearchParams{Root: "a\x00b", NamePattern: "*"}, "path must not contain a NUL byte"},
-		{"file as root", FileSearchParams{Root: filepath.Join(root, "f.txt"), NamePattern: "*"}, `root "` + filepath.Join(root, "f.txt") + `" is not a directory`},
+		{"file as root", FileSearchParams{Root: filepath.Join(root, "f.txt"), NamePattern: "*"}, fmt.Sprintf("root %q is not a directory", filepath.Join(root, "f.txt"))},
 		{"empty pattern", FileSearchParams{Root: root}, "name_pattern must be 1 to 255 bytes, got 0"},
 		{"long pattern", FileSearchParams{Root: root, NamePattern: tooLong}, "name_pattern must be 1 to 255 bytes, got 256"},
 		{"bad glob", FileSearchParams{Root: root, NamePattern: "[a"}, `name_pattern "[a" is not a valid glob: syntax error in pattern`},
@@ -139,7 +152,7 @@ func TestFileSearch_MissingRootIsInvalidRequest(t *testing.T) {
 }
 
 func TestFileSearch_DoesNotFollowSymlinksBelowRoot(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	outside := t.TempDir()
 	writeTree(t, outside, map[string]string{"secret.txt": "x"})
 	writeTree(t, root, map[string]string{"real.txt": "x"})
@@ -174,7 +187,7 @@ func TestFileSearch_SymlinkedRootIsSearched(t *testing.T) {
 }
 
 func TestFileSearch_EntryLimitTruncatesWithResultsSoFar(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "", "b.txt": "", "c.txt": "", "d.txt": ""})
 	old := searchMaxEntries
 	searchMaxEntries = 2
@@ -191,7 +204,7 @@ func TestFileSearch_EntryLimitTruncatesWithResultsSoFar(t *testing.T) {
 }
 
 func TestFileSearch_CancelledContextTruncatesAsTimeout(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": ""})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -207,12 +220,11 @@ func TestFileSearch_CancelledContextTruncatesAsTimeout(t *testing.T) {
 }
 
 func TestFileSearch_TimeoutLimitTruncates(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": ""})
 	old := searchTimeout
-	searchTimeout = time.Nanosecond
+	searchTimeout = -time.Second
 	t.Cleanup(func() { searchTimeout = old })
-	time.Sleep(time.Millisecond)
 
 	res, rpcErr := runSearch(t, FileSearchParams{Root: root, NamePattern: "*.txt"})
 	if rpcErr != nil {

@@ -7,11 +7,23 @@ import (
 	"testing"
 )
 
+// resolvedTempDir returns a temp directory with symlinks resolved, because the
+// search tools report resolved paths (Windows expands 8.3 short names such as
+// RUNNER~1).
+func resolvedTempDir(t *testing.T) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
 // TestE2E_FileSearchAndContentGrep drives both search tools end to end over
 // MCP against a real Agent and a real directory tree.
 func TestE2E_FileSearchAndContentGrep(t *testing.T) {
 	h := newHarness(t)
-	root := t.TempDir()
+	root := resolvedTempDir(t)
 	for name, content := range map[string]string{
 		"a.conf":     "port = 80\nneedle = 1\n",
 		"sub/b.conf": "needle = 2\nneedle = 3\n",

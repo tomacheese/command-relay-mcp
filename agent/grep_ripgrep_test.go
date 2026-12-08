@@ -36,7 +36,7 @@ func runRipgrep(t *testing.T, root, pattern, glob string, maxMatches, maxBytes i
 }
 
 func TestGrepRipgrep_ReturnsPathLineAndTextWithSummaryTotals(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{
 		"a.txt":     "alpha\nneedle one\r\nbeta\n",
 		"sub/b.txt": "needle two",
@@ -56,7 +56,7 @@ func TestGrepRipgrep_ReturnsPathLineAndTextWithSummaryTotals(t *testing.T) {
 }
 
 func TestGrepRipgrep_LongLineIsCutAtRuneBoundary(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "x" + strings.Repeat("é", 300) + "\n"})
 	res := runRipgrep(t, root, "x", "", 10, 1<<20)
 	if len(res.Matches) != 1 || !res.Matches[0].TextTruncated || res.Matches[0].Text != "x"+strings.Repeat("é", 255) {
@@ -65,7 +65,7 @@ func TestGrepRipgrep_LongLineIsCutAtRuneBoundary(t *testing.T) {
 }
 
 func TestGrepRipgrep_MaxMatchesTruncatesOnlyWhenMoreExist(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "n\nn\nn\n"})
 
 	res := runRipgrep(t, root, "n", "", 3, 1<<20)
@@ -79,7 +79,7 @@ func TestGrepRipgrep_MaxMatchesTruncatesOnlyWhenMoreExist(t *testing.T) {
 }
 
 func TestGrepRipgrep_ByteCapReportsTruncation(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "match\n", "b.txt": "match\n"})
 	res := runRipgrep(t, root, "match", "", 100, 5)
 	if !res.Truncated || res.TruncatedBy != "max_bytes_scanned" {
@@ -88,7 +88,7 @@ func TestGrepRipgrep_ByteCapReportsTruncation(t *testing.T) {
 }
 
 func TestGrepRipgrep_SkipsBinaryAndDoesNotFollowSymlinks(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	outside := t.TempDir()
 	writeTree(t, outside, map[string]string{"secret.txt": "needle\n"})
 	writeTree(t, root, map[string]string{"bin.dat": "\x00needle\n", "real.txt": "needle\n"})
@@ -106,7 +106,7 @@ func TestGrepRipgrep_UnreadableFileIsSkippedWithoutError(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permission bits are not enforced here")
 	}
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"locked.txt": "needle\n", "ok.txt": "needle\n"})
 	if err := os.Chmod(filepath.Join(root, "locked.txt"), 0); err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestGrepRipgrep_UnreadableFileIsSkippedWithoutError(t *testing.T) {
 // The documented backend differences: ripgrep honors ignore files and skips
 // hidden files, and its glob is an override that includes them.
 func TestGrepRipgrep_HonorsIgnoreAndHiddenRulesUnlikeBuiltin(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{
 		".ignore":     "ignored.txt\n",
 		"ignored.txt": "needle\n",
@@ -145,7 +145,7 @@ func TestGrepRipgrep_HonorsIgnoreAndHiddenRulesUnlikeBuiltin(t *testing.T) {
 }
 
 func TestGrepRipgrep_InputsAreDataNotOptions(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "see --files here\n", "b.txt": "other\n"})
 
 	res := runRipgrep(t, root, "--files", "", 100, 1<<20)
@@ -156,7 +156,7 @@ func TestGrepRipgrep_InputsAreDataNotOptions(t *testing.T) {
 }
 
 func TestGrepRipgrep_ConfigFileEnvironmentIsIgnored(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{".ignore": "ignored.txt\n", "ignored.txt": "needle\n", "ok.txt": "needle\n"})
 	config := filepath.Join(t.TempDir(), "rgrc")
 	if err := os.WriteFile(config, []byte("--no-ignore\n"), 0o644); err != nil {
@@ -352,7 +352,7 @@ func TestGrepRipgrep_LineOverCapIsDropped(t *testing.T) {
 }
 
 func TestGrepRipgrep_DollarMatchesBeforeCRLikeBuiltin(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "needle\r\nother\r\n"})
 	want := []grepHit{{filepath.Join(root, "a.txt"), 1, "needle"}}
 	if got := hits(runRipgrep(t, root, `needle$`, "", 10, 1<<20)); !reflect.DeepEqual(got, want) {

@@ -23,7 +23,7 @@ func runGrep(t *testing.T, p ContentGrepParams) (ContentGrepResult, *proto.RPCEr
 
 func grepFixture(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "needle\n"})
 	return root
 }
@@ -49,7 +49,7 @@ func TestContentGrep_InvalidInputIsInvalidRequest(t *testing.T) {
 		{"zero max bytes", ContentGrepParams{Root: root, Pattern: "x", MaxBytesScanned: int64Ptr(0)}, "max_bytes_scanned must be between 1 and 1073741824, got 0"},
 		{"huge max bytes", ContentGrepParams{Root: root, Pattern: "x", MaxBytesScanned: int64Ptr(1<<30 + 1)}, "max_bytes_scanned must be between 1 and 1073741824, got 1073741825"},
 		{"empty root", ContentGrepParams{Pattern: "x"}, "path must not be empty"},
-		{"file as root", ContentGrepParams{Root: filepath.Join(root, "a.txt"), Pattern: "x"}, `root "` + filepath.Join(root, "a.txt") + `" is not a directory`},
+		{"file as root", ContentGrepParams{Root: filepath.Join(root, "a.txt"), Pattern: "x"}, fmt.Sprintf("root %q is not a directory", filepath.Join(root, "a.txt"))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,7 +148,7 @@ func TestContentGrep_AutoUsesRealRipgrepWhenInstalled(t *testing.T) {
 
 func TestContentGrep_BothBackendsReturnTheSameFieldsAndTypes(t *testing.T) {
 	requireRipgrep(t)
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "needle\n"})
 
 	asMap := func(backend string) map[string]any {

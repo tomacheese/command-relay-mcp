@@ -32,7 +32,7 @@ func hits(res ContentGrepResult) []grepHit {
 }
 
 func TestGrepBuiltin_ReturnsPathLineAndText(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{
 		"a.txt":     "alpha\nneedle one\nbeta\r\nneedle two\r\n",
 		"sub/b.txt": "no match\nlast needle",
@@ -52,7 +52,7 @@ func TestGrepBuiltin_ReturnsPathLineAndText(t *testing.T) {
 }
 
 func TestGrepBuiltin_NoMatchIsEmptySlice(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "x\n"})
 	res := runBuiltin(t, root, "zzz", "", 10, 1<<20)
 	if res.Matches == nil || len(res.Matches) != 0 {
@@ -61,7 +61,7 @@ func TestGrepBuiltin_NoMatchIsEmptySlice(t *testing.T) {
 }
 
 func TestGrepBuiltin_LongLineIsCutAtRuneBoundary(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "x" + strings.Repeat("é", 300) + "\n"})
 	res := runBuiltin(t, root, "x", "", 10, 1<<20)
 	if len(res.Matches) != 1 {
@@ -74,7 +74,7 @@ func TestGrepBuiltin_LongLineIsCutAtRuneBoundary(t *testing.T) {
 }
 
 func TestGrepBuiltin_InvalidUTF8IsReplaced(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "ab\xffcd\n"})
 	res := runBuiltin(t, root, "ab", "", 10, 1<<20)
 	if len(res.Matches) != 1 || res.Matches[0].Text != "ab�cd" {
@@ -83,7 +83,7 @@ func TestGrepBuiltin_InvalidUTF8IsReplaced(t *testing.T) {
 }
 
 func TestGrepBuiltin_LineOverCapEndsThatFileOnly(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{
 		"a.txt": "needle\n" + strings.Repeat("x", searchLineCap+10) + "\nneedle after\n",
 		"b.txt": "needle b\n",
@@ -99,7 +99,7 @@ func TestGrepBuiltin_LineOverCapEndsThatFileOnly(t *testing.T) {
 }
 
 func TestGrepBuiltin_MaxMatchesTruncatesOnlyWhenMoreExist(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "n\nn\nn\n"})
 
 	res := runBuiltin(t, root, "n", "", 3, 1<<20)
@@ -113,7 +113,7 @@ func TestGrepBuiltin_MaxMatchesTruncatesOnlyWhenMoreExist(t *testing.T) {
 }
 
 func TestGrepBuiltin_ByteCapStopsReadingExactlyAndFlagsTruncation(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "match 1\nmatch 2\nmatch 3\n"}) // 24 bytes
 
 	res := runBuiltin(t, root, "match", "", 100, 10)
@@ -126,7 +126,7 @@ func TestGrepBuiltin_ByteCapStopsReadingExactlyAndFlagsTruncation(t *testing.T) 
 }
 
 func TestGrepBuiltin_ByteCapMetExactlyIsNotTruncation(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "match\n"}) // 6 bytes
 
 	res := runBuiltin(t, root, "match", "", 100, 6)
@@ -136,7 +136,7 @@ func TestGrepBuiltin_ByteCapMetExactlyIsNotTruncation(t *testing.T) {
 }
 
 func TestGrepBuiltin_ByteCapSpentBeforeNextFileIsTruncation(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "match\n", "b.txt": "match\n"})
 
 	res := runBuiltin(t, root, "match", "", 100, 6)
@@ -146,7 +146,7 @@ func TestGrepBuiltin_ByteCapSpentBeforeNextFileIsTruncation(t *testing.T) {
 }
 
 func TestGrepBuiltin_SkipsBinaryAndCountsSniffedBytes(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{
 		"bin.dat": "needle\x00needle\n",
 		"ok.txt":  "needle\n",
@@ -165,7 +165,7 @@ func TestGrepBuiltin_SkipsUnreadableFileAndDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permission bits are not enforced here")
 	}
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"locked.txt": "needle\n", "ok.txt": "needle\n", "lockdir/x.txt": "needle\n"})
 	if err := os.Chmod(filepath.Join(root, "locked.txt"), 0); err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestGrepBuiltin_SkipsUnreadableFileAndDirectory(t *testing.T) {
 }
 
 func TestGrepBuiltin_GlobRestrictsFilesAndHiddenFilesAreSearched(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.go": "needle\n", "a.txt": "needle\n", ".h.go": "needle\n"})
 	res := runBuiltin(t, root, "needle", "*.go", 100, 1<<20)
 	want := []grepHit{
@@ -196,7 +196,7 @@ func TestGrepBuiltin_GlobRestrictsFilesAndHiddenFilesAreSearched(t *testing.T) {
 }
 
 func TestGrepBuiltin_DoesNotFollowSymlinks(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	outside := t.TempDir()
 	writeTree(t, outside, map[string]string{"secret.txt": "needle\n"})
 	writeTree(t, root, map[string]string{"real.txt": "needle\n"})
@@ -211,7 +211,7 @@ func TestGrepBuiltin_DoesNotFollowSymlinks(t *testing.T) {
 }
 
 func TestGrepBuiltin_EntryLimitAndTimeoutReturnResultsSoFar(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writeTree(t, root, map[string]string{"a.txt": "needle\n", "b.txt": "needle\n", "c.txt": "needle\n"})
 
 	old := searchMaxEntries
@@ -230,9 +230,8 @@ func TestGrepBuiltin_EntryLimitAndTimeoutReturnResultsSoFar(t *testing.T) {
 	}
 
 	oldTimeout := searchTimeout
-	searchTimeout = time.Nanosecond
+	searchTimeout = -time.Second
 	t.Cleanup(func() { searchTimeout = oldTimeout })
-	time.Sleep(time.Millisecond)
 	res = runBuiltin(t, root, "needle", "", 100, 1<<20)
 	if !res.Truncated || res.TruncatedBy != "timeout" {
 		t.Fatalf("timeout: %+v, want timeout", res)
