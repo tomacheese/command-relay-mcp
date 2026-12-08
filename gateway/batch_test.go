@@ -436,7 +436,7 @@ func TestBatchCall_ListsAlongsideEveryExistingTool(t *testing.T) {
 	}
 	want := []string{
 		"devices_list", "device_ping", "device_update_check", "host_overview", "dns_lookup", "tcp_probe", "http_probe", "listening_ports", "command_exec", "command_read",
-		"process_start", "process_read", "process_write", "process_wait", "process_terminate", "process_list",
+		"process_start", "process_read", "process_write", "process_wait", "process_terminate", "process_list", "host_processes",
 		"execution_list", "execution_get", "execution_wait",
 		"file_read", "file_stat", "file_list", "file_write", "file_upload", "file_download", "directory_download", "archive_upload", "file_move", "file_delete", "directory_create",
 		"file_search", "content_grep",
