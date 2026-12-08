@@ -57,6 +57,27 @@ The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carr
 - A snapshot that is idle for 5 minutes, already finished, or lost to an Agent restart fails with `snapshot_expired`; start a new one and compare `sha256`. An Agent holds at most 16 snapshots.
 - On a Windows Agent an open snapshot blocks `file_write` (truncate mode), `file_move` and `file_delete` of that file until the snapshot ends.
 
+### Search tools
+
+`file_search` and `content_grep` locate files and lines without a hand-built `find` / `grep` / `rg` command. Both are read-only (so `batch_call` fan-out accepts them), take typed selectors only, and never run a shell. Like the other file tools they can read anything the Agent's user can read; `root` is not fenced to a directory, so they are not an access-control boundary. An older Agent answers them with `invalid_request: unknown method: file.search` (or `content.grep`).
+
+- `file_search` (`root`, `name_pattern`, optional `max_results`): regular files whose base name matches a `path.Match` glob (`*`, `?`, `[...]`, case-sensitive). `max_results` is 1 to 1000 (default 100). Hidden files and files a `.gitignore` would exclude are included. Each match has an absolute `path`, `size` and `mod_time`.
+- `content_grep` (`root`, `pattern`, optional `glob`, `backend`, `max_matches`, `max_bytes_scanned`): lines matching a regular expression, as `path`, 1-based `line` and `text` (cut to 512 bytes at a rune boundary, `text_truncated` says so). `max_matches` is 1 to 1000 (default 100) and `max_bytes_scanned` is 1 to 1 GiB (default 64 MiB). `glob` restricts the base names searched and accepts only `*`, `?`, `[...]` and literals; `/`, `\`, `{`, `}` and `!` are rejected. Write the pattern in the syntax common to Go RE2 and Rust regex, because both backends run it.
+- Both tools skip unreadable directories and symlinks below `root` (a symlinked `root` itself is resolved), and `content_grep` also skips binary files (a NUL byte) and unreadable files; none of these is an error. Results are bounded: `truncated` is `true` and `truncated_by` names the cap that stopped the search (`max_results`, `max_matches`, `max_bytes_scanned`, `entries_visited` for the walk limit of 200000 entries, or `timeout` after 20 seconds). The results found before the cap are still returned.
+
+`content_grep` has two backends, chosen with `backend`, and the result's `backend` field names the one that ran: `auto` (the default) uses ripgrep when the Agent finds `rg` on its `PATH` and otherwise the built-in matcher, `ripgrep` requires ripgrep and returns `unsupported` instead of falling back, and `builtin` always uses the built-in matcher. The result fields are identical for both; the search behavior is not:
+
+| Behavior | `builtin` | `ripgrep` |
+|---|---|---|
+| `.gitignore` and other ignore files | Not read; ignored files are searched | Honored (`.gitignore` only inside a git work tree, plus `.ignore`, `.rgignore`, parent directories and the global gitignore); the user's ripgrep config file is ignored |
+| Hidden files and directories | Searched | Skipped |
+| `glob` | Plain base-name filter | ripgrep override: also includes ignored and hidden files whose name matches |
+| `max_bytes_scanned` | Hard cap: reading stops exactly at the cap | Best effort: ripgrep reports bytes only for files with a match while running, so it cannot stop a long run over non-matching files early; the 20-second `timeout` is its hard bound |
+| A line over 1 MiB | Ends the scan of that file | The line is dropped; a match whose JSON event exceeds 8 MiB (for example a line with very many matches) is dropped too |
+| Order of results | Directory walk order (lexical per directory) | Ascending path (`--sort path`); not guaranteed to equal the built-in order |
+
+Choose `builtin` when the answer must not depend on ignore or hidden-file rules or the scan cap must be strict, and `auto` or `ripgrep` for speed on large trees. The Agent runs the first `rg` on its `PATH` with a fixed argument vector (the caller cannot add flags), the same trust assumption as the `git`, `docker` and `tmux` read-only tools.
+
 ## tmux input tools
 
 Three tools drive interactive tmux sessions without hand-built `tmux send-keys` shell commands. Unlike the read-only tools they change state, and `tmux_send` types into a pane with the same authority as `command_exec`, so it is not an access-control boundary. They return an unsupported error on a Windows Agent.
