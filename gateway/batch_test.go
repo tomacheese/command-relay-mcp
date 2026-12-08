@@ -434,7 +434,7 @@ func TestBatchCall_ListsAlongsideEveryExistingTool(t *testing.T) {
 		got = append(got, tool.Name)
 	}
 	want := []string{
-		"devices_list", "device_ping", "device_update_check", "command_exec", "command_read",
+		"devices_list", "device_ping", "device_update_check", "host_overview", "command_exec", "command_read",
 		"process_start", "process_read", "process_write", "process_wait", "process_terminate", "process_list",
 		"execution_list", "execution_get", "execution_wait",
 		"file_read", "file_stat", "file_list", "file_write", "file_upload", "file_move", "file_delete", "directory_create",

@@ -79,6 +79,20 @@ func dialRegisteredDevice(t *testing.T, srv *httptest.Server, reg *Registry, dev
 	return nil
 }
 
+func TestNewAgentConn_SanitizesReportedTools(t *testing.T) {
+	conn := newAgentConn(nil, proto.Hello{
+		DeviceID: "pine",
+		Capabilities: proto.Capabilities{Tools: map[string]proto.ToolSupport{
+			"":          {Supported: true},
+			"docker_ps": {Reason: strings.Repeat("r", proto.MaxUpdateTextBytes+10)},
+		}},
+	})
+	got := conn.capabilities.Tools
+	if len(got) != 1 || got["docker_ps"].Reason != strings.Repeat("r", proto.MaxUpdateTextBytes) {
+		t.Fatalf("Tools = %+v, want only docker_ps with its reason cut to %d bytes", got, proto.MaxUpdateTextBytes)
+	}
+}
+
 // TestAgentConn_CallOnCtxTimeoutReturnsTimeoutCode covers that a
 // request/response round trip that doesn't complete before its context
 // deadline is a "transport timeout", distinct from a command/process
