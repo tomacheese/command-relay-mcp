@@ -49,6 +49,11 @@ const (
 	MethodTmuxKillSession   = "tmux.kill_session"
 	MethodUpdateCheck       = "update.check"
 	MethodHostOverview      = "host.overview"
+
+	MethodNetworkDNSLookup      = "network.dns_lookup"
+	MethodNetworkTCPProbe       = "network.tcp_probe"
+	MethodNetworkHTTPProbe      = "network.http_probe"
+	MethodNetworkListeningPorts = "network.listening_ports"
 )
 
 // mutatingMethods are the methods that change Agent-side state. If the

@@ -209,6 +209,7 @@ func newToolServer(reg *Registry) *mcp.Server {
 	registerWaitTools(server, reg)
 	registerUpdateTools(server, reg)
 	registerHostTools(server, reg)
+	registerNetworkTools(server, reg)
 
 	return server
 }

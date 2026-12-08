@@ -24,6 +24,7 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 - **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. `tmux_panes` lists each pane's ID, window name, current command, current working directory, and a trailing dead flag (`0` for a live pane, `1` for a pane whose program has exited under `remain-on-exit`). They return an unsupported error on a Windows Agent.
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
 - **Host:** `host_overview` returns a device's OS, hostname, uptime, load average, physical memory, local disk space and Docker/tmux availability in one call (see [Host overview](#host-overview)).
+- **Network:** `dns_lookup`, `tcp_probe`, `http_probe` and `listening_ports` answer the usual connectivity questions without a shell (see [Network probes](#network-probes)).
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
@@ -49,6 +50,19 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 - `docker`, `tmux`: whether the executables are on the Agent's `PATH`, checked on every call (`tmux` is always `false` on Windows).
 
 A field the Agent cannot provide is omitted, not zero-filled, so a missing `load_average` means "unknown" and `uptime_seconds: 0` means a host that has just booted. The tool is read-only, so `batch_call` accepts it as a fan-out. Like the other read-only tools it is not an access-control boundary: the hostname and mount points it returns are also readable through `command_exec`.
+
+### Network probes
+
+The four network tools replace the `command_exec` calls that connectivity troubleshooting repeats. They are read-only, take typed arguments only (no custom request headers or body), and run from the Agent's host with the Agent's permissions, so they can reach any address that host can reach: like the other read-only tools they are not an access-control boundary. An Agent that predates them answers `invalid_request: unknown method: network.<name>`.
+
+A probe that ran and failed is returned as data, not as a tool error: the result has `ok: false` and `error` with a `kind` (`timeout`, `not_found`, `refused`, `unreachable`, `tls` or `other`) and a `message`. Only invalid arguments are tool errors. `timeout_ms` is 1 to 30000, is enforced on the Agent for the whole probe, and `duration_ms` is the elapsed time.
+
+- `dns_lookup` (`name`, default `timeout_ms` 5000): the addresses the Agent host's resolver returns, in resolver order without duplicates. An IP literal resolves to itself.
+- `tcp_probe` (`host`, `port` 1 to 65535, default `timeout_ms` 3000): opens one connection and closes it without sending data. `duration_ms` includes name resolution, and `remote_address` is the address that answered.
+- `http_probe` (`url`, default `timeout_ms` 10000): one `GET` to an `http` or `https` URL without credentials. It returns `status_code`, `proto`, `ttfb_ms` (time to the response headers) and `duration_ms`. Redirects are not followed: a 3xx response reports its `Location` as `redirect_target`. Environment proxies are ignored and TLS certificates are verified. The body is read and discarded up to 1 MiB so that `duration_ms` is the total time, and is never returned; `body_truncated` is `true` when that read was cut short. `ok` means a response was received, so a 500 is `ok: true`.
+- `listening_ports` (only `device_id`): listening TCP sockets and unconnected UDP sockets with `protocol`, `local_address`, `port` and, when known, `pid` and `process`, sorted and capped at 2000 entries (`truncated`). It reads `/proc/net` and `/proc/<pid>/fd` on Linux and the owner-PID socket tables on Windows and never runs `ss` or `netstat`. `process_info_incomplete` is `true` when some owners may be missing: on Linux an `fd` directory could not be read (typically another user's process) or the 5-second owner scan ran out of time, and on Windows a process name could not be read. On Linux an entry without `pid` and `process` belongs to a process the Agent could not see, such as one in another PID namespace, or to the kernel, even when the flag is `false`; on Windows `pid` is always present and only `process` can be missing. On Linux `process` is the kernel's short command name and a socket shared by several processes is attributed to the lowest pid.
+
+All four are accepted by `batch_call` as fan-outs. The Gateway audit log records only `device_id` for them.
 
 ## Filesystem tools
 
