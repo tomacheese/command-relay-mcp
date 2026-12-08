@@ -118,6 +118,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	readQueryHandlers := agent.NewReadQueryHandlers()
 	tmuxHandlers := agent.NewTmuxHandlers()
 	updateHandlers := agent.NewUpdateHandlers(updater)
+	hostProcessHandlers := agent.NewHostProcessHandlers()
 	hostHandlers := agent.NewHostHandlers(func() (docker, tmux *bool) {
 		return detectDockerTmux(runtime.GOOS, exec.LookPath)
 	})
@@ -137,6 +138,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodProcessWait, procHandlers.Wait)
 	d.Handle(proto.MethodProcessTerminate, procHandlers.Terminate)
 	d.Handle(proto.MethodProcessList, procHandlers.List)
+	d.Handle(proto.MethodHostProcesses, hostProcessHandlers.List)
 	d.Handle(proto.MethodDevicePing, agent.Ping)
 	d.Handle(proto.MethodUpdateCheck, updateHandlers.Check)
 	d.Handle(proto.MethodHostOverview, hostHandlers.Overview)

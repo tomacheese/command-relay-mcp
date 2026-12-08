@@ -19,8 +19,8 @@ func pids(res proto.ProcessSnapshotResult) []int {
 	return out
 }
 
-func sampleProcesses() []rawProcess {
-	return []rawProcess{
+func sampleProcesses() []snapshotProcess {
+	return []snapshotProcess{
 		{PID: 10, Name: "a", Command: "/bin/a --one", CPUSeconds: f64(10), RSSBytes: u64(300), ElapsedSeconds: u64(100)},
 		{PID: 20, Name: "b", Command: "/bin/B --two", CPUSeconds: f64(50), RSSBytes: u64(100), ElapsedSeconds: u64(100)},
 		{PID: 30, Name: "c", Command: "/bin/c", CPUSeconds: f64(50), RSSBytes: u64(300), ElapsedSeconds: u64(500)},
@@ -49,7 +49,7 @@ func TestBuildSnapshotSorts(t *testing.T) {
 			if rpcErr != nil {
 				t.Fatalf("validate: %+v", rpcErr)
 			}
-			got := pids(buildSnapshot(sampleProcesses(), p, limit))
+			got := pids(buildProcessSnapshot(sampleProcesses(), p, limit))
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("order = %v, want %v", got, tt.want)
 			}
@@ -58,7 +58,7 @@ func TestBuildSnapshotSorts(t *testing.T) {
 }
 
 func TestBuildSnapshotCPUPercent(t *testing.T) {
-	res := buildSnapshot([]rawProcess{
+	res := buildProcessSnapshot([]snapshotProcess{
 		{PID: 1, CPUSeconds: f64(30), ElapsedSeconds: u64(60)},
 		{PID: 2, CPUSeconds: f64(3), ElapsedSeconds: u64(0)},
 		{PID: 3, CPUSeconds: f64(3)},
@@ -76,29 +76,29 @@ func TestBuildSnapshotCPUPercent(t *testing.T) {
 
 func TestBuildSnapshotLimitAndTruncated(t *testing.T) {
 	p := proto.ProcessSnapshotParams{Limit: 2}
-	res := buildSnapshot(sampleProcesses(), p, 2)
+	res := buildProcessSnapshot(sampleProcesses(), p, 2)
 	if got, want := pids(res), []int{5, 10}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("pids = %v, want %v", got, want)
 	}
 	if res.MatchedCount != 5 || !res.Truncated {
 		t.Errorf("matched=%d truncated=%v, want 5 and true", res.MatchedCount, res.Truncated)
 	}
-	all := buildSnapshot(sampleProcesses(), proto.ProcessSnapshotParams{}, 100)
+	all := buildProcessSnapshot(sampleProcesses(), proto.ProcessSnapshotParams{}, 100)
 	if all.MatchedCount != 5 || all.Truncated || len(all.Processes) != 5 {
 		t.Errorf("unbounded: matched=%d truncated=%v len=%d", all.MatchedCount, all.Truncated, len(all.Processes))
 	}
 }
 
 func TestBuildSnapshotFilter(t *testing.T) {
-	res := buildSnapshot(sampleProcesses(), proto.ProcessSnapshotParams{Filter: "--TWO"}, 100)
+	res := buildProcessSnapshot(sampleProcesses(), proto.ProcessSnapshotParams{Filter: "--TWO"}, 100)
 	if got, want := pids(res), []int{20}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("case-insensitive filter pids = %v, want %v", got, want)
 	}
-	byName := buildSnapshot(sampleProcesses(), proto.ProcessSnapshotParams{Filter: "KTHREAD"}, 100)
+	byName := buildProcessSnapshot(sampleProcesses(), proto.ProcessSnapshotParams{Filter: "KTHREAD"}, 100)
 	if got, want := pids(byName), []int{5}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("name fallback pids = %v, want %v", got, want)
 	}
-	none := buildSnapshot(sampleProcesses(), proto.ProcessSnapshotParams{Filter: "no-such"}, 100)
+	none := buildProcessSnapshot(sampleProcesses(), proto.ProcessSnapshotParams{Filter: "no-such"}, 100)
 	if none.MatchedCount != 0 || none.Truncated || none.Processes == nil || len(none.Processes) != 0 {
 		t.Errorf("non-matching filter = %+v, want an empty non-nil list", none)
 	}
@@ -109,7 +109,7 @@ func TestBuildSnapshotFilter(t *testing.T) {
 
 func TestBuildSnapshotTruncatesCommandButFiltersFullLine(t *testing.T) {
 	long := strings.Repeat("x", 600) + " tail-marker"
-	res := buildSnapshot([]rawProcess{{PID: 1, Name: "n", Command: long}}, proto.ProcessSnapshotParams{Filter: "tail-marker"}, 100)
+	res := buildProcessSnapshot([]snapshotProcess{{PID: 1, Name: "n", Command: long}}, proto.ProcessSnapshotParams{Filter: "tail-marker"}, 100)
 	if len(res.Processes) != 1 {
 		t.Fatalf("filter beyond byte 512 did not match: %+v", res)
 	}

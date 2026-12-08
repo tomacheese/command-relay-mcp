@@ -85,7 +85,7 @@ type ReadQueryParams struct {
 	// tmux_capture. A cursor is the NextCursor of an earlier result.
 	Cursor string `json:"cursor,omitempty"`
 	Order  string `json:"order,omitempty"`
-	// Level and Channel filter journal_query on a Windows Agent only.
+	// Level filters journal_query on every Agent; Channel on a Windows Agent only.
 	Level   string `json:"level,omitempty"`
 	Channel string `json:"channel,omitempty"`
 }
@@ -334,18 +334,27 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 		cmd.name = "systemctl"
 		cmd.args = []string{"--user", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"}
 	case readQueryJournal:
-		if !readQueryUnitPattern.MatchString(p.Unit) {
+		if p.Unit != "" && !readQueryUnitPattern.MatchString(p.Unit) {
 			return cmd, invalidReadQuery("unit is invalid")
 		}
-		if p.Level != "" || p.Channel != "" {
-			return cmd, &proto.RPCError{Code: proto.ErrUnsupported, Message: "level and channel are only supported on Windows"}
+		if p.Channel != "" {
+			return cmd, &proto.RPCError{Code: proto.ErrUnsupported, Message: "channel is only supported on Windows"}
+		}
+		if _, rpcErr := journalLevelClause(p.Level); rpcErr != nil {
+			return cmd, rpcErr
 		}
 		lines, err := boundedInteger(p.Lines, readQueryDefaultLines, readQueryMaxLines)
 		if err != nil {
 			return cmd, invalidReadQuery("lines must be between 1 and 500")
 		}
 		cmd.name = "journalctl"
-		cmd.args = []string{"--user", "--unit", p.Unit}
+		cmd.args = []string{"--user"}
+		if p.Unit != "" {
+			cmd.args = append(cmd.args, "--unit", p.Unit)
+		}
+		if p.Level != "" {
+			cmd.args = append(cmd.args, "--priority="+p.Level)
+		}
 		if p.Cursor != "" {
 			cursor, rpcErr := journalCursor(p.Cursor)
 			if rpcErr != nil {

@@ -19,14 +19,14 @@ import (
 // sysconf(_SC_CLK_TCK) and it is 100 on every Linux the Agent supports.
 const userHZ = 100
 
-func platformProcesses(ctx context.Context) ([]rawProcess, error) {
+func platformProcesses(ctx context.Context) ([]snapshotProcess, error) {
 	return collectLinuxProcesses(ctx, "/proc")
 }
 
 // collectLinuxProcesses reads every numeric directory under procRoot. A
 // process that exits while being read is skipped; one that cannot be read
 // keeps what could be read.
-func collectLinuxProcesses(ctx context.Context, procRoot string) ([]rawProcess, error) {
+func collectLinuxProcesses(ctx context.Context, procRoot string) ([]snapshotProcess, error) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", procRoot, err)
@@ -36,7 +36,7 @@ func collectLinuxProcesses(ctx context.Context, procRoot string) ([]rawProcess, 
 		uptime, _ = parseUptime(string(data))
 	}
 	users := map[uint32]string{}
-	var out []rawProcess
+	var out []snapshotProcess
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || !e.IsDir() {
@@ -56,13 +56,13 @@ func vanished(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
-func readLinuxProcess(dir string, pid int, uptime uint64, users map[uint32]string) (rawProcess, bool) {
-	p := rawProcess{PID: pid}
+func readLinuxProcess(dir string, pid int, uptime uint64, users map[uint32]string) (snapshotProcess, bool) {
+	p := snapshotProcess{PID: pid}
 
 	statData, err := os.ReadFile(filepath.Join(dir, "stat"))
 	if err != nil {
 		if vanished(err) {
-			return rawProcess{}, false
+			return snapshotProcess{}, false
 		}
 	} else if st, err := parseProcStat(string(statData)); err == nil {
 		p.Name, p.PPID = st.Comm, st.PPID
@@ -90,7 +90,7 @@ func readLinuxProcess(dir string, pid int, uptime uint64, users map[uint32]strin
 	case err == nil:
 		p.Command = cmd
 	case vanished(err):
-		return rawProcess{}, false
+		return snapshotProcess{}, false
 	default:
 		p.Unreadable = true
 	}

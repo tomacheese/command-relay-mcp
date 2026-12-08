@@ -33,5 +33,5 @@ func (h *HostHandlers) ProcessSnapshot(ctx context.Context, raw json.RawMessage)
 		}
 		return nil, &proto.RPCError{Code: proto.ErrInternal, Message: "list processes: " + err.Error()}
 	}
-	return buildSnapshot(procs, params, limit), nil
+	return buildProcessSnapshot(procs, params, limit), nil
 }

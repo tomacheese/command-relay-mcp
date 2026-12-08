@@ -201,6 +201,7 @@ func newToolServer(reg *Registry) *mcp.Server {
 
 	registerCommandTools(server, reg)
 	registerProcessTools(server, reg)
+	registerHostProcessTools(server, reg)
 	registerExecutionTools(server, reg)
 	registerFilesystemTools(server, reg)
 	registerSearchTools(server, reg)

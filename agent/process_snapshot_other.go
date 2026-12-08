@@ -9,7 +9,7 @@ import (
 	"command-relay-mcp/internal/proto"
 )
 
-func platformProcesses(ctx context.Context) ([]rawProcess, error) {
+func platformProcesses(ctx context.Context) ([]snapshotProcess, error) {
 	return nil, &proto.RPCError{
 		Code:    proto.ErrUnsupported,
 		Message: "process_snapshot is not implemented on " + runtime.GOOS,

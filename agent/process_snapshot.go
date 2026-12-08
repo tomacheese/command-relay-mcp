@@ -26,9 +26,9 @@ const (
 	processSortElapsed = "elapsed"
 )
 
-// rawProcess is what a platform collector reports. Command holds at most
+// snapshotProcess is what a platform collector reports. Command holds at most
 // processCommandScanBytes of the full command line.
-type rawProcess struct {
+type snapshotProcess struct {
 	PID, PPID      int
 	Name, User     string
 	Command        string
@@ -92,9 +92,9 @@ func sortKey(info proto.ProcessInfo, by string) (float64, bool) {
 	return 0, false
 }
 
-// buildSnapshot filters, sorts and bounds raw. limit must come from
+// buildProcessSnapshot filters, sorts and bounds raw. limit must come from
 // validateSnapshotParams.
-func buildSnapshot(raw []rawProcess, p proto.ProcessSnapshotParams, limit int) proto.ProcessSnapshotResult {
+func buildProcessSnapshot(raw []snapshotProcess, p proto.ProcessSnapshotParams, limit int) proto.ProcessSnapshotResult {
 	res := proto.ProcessSnapshotResult{Processes: []proto.ProcessInfo{}}
 	needle := strings.ToLower(p.Filter)
 	var matched []proto.ProcessInfo

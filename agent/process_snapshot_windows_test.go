@@ -11,7 +11,7 @@ func TestPlatformProcessesListsOwnProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("platformProcesses: %v", err)
 	}
-	var self *rawProcess
+	var self *snapshotProcess
 	for i := range got {
 		if got[i].PID == os.Getpid() {
 			self = &got[i]

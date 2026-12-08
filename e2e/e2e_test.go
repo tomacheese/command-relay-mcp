@@ -126,6 +126,7 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	d.Handle(proto.MethodProcessWait, procHandlers.Wait)
 	d.Handle(proto.MethodProcessTerminate, procHandlers.Terminate)
 	d.Handle(proto.MethodProcessList, procHandlers.List)
+	d.Handle(proto.MethodHostProcesses, agent.NewHostProcessHandlers().List)
 	d.Handle(proto.MethodDevicePing, agent.Ping)
 	d.Handle(proto.MethodFileRead, fileHandlers.Read)
 	d.Handle(proto.MethodFileStat, fileHandlers.Stat)

@@ -9,7 +9,7 @@ import (
 	"command-relay-mcp/internal/proto"
 )
 
-func withCollector(t *testing.T, fn func(context.Context) ([]rawProcess, error)) {
+func withCollector(t *testing.T, fn func(context.Context) ([]snapshotProcess, error)) {
 	t.Helper()
 	old := collectProcesses
 	collectProcesses = fn
@@ -17,8 +17,8 @@ func withCollector(t *testing.T, fn func(context.Context) ([]rawProcess, error))
 }
 
 func TestProcessSnapshotHandlerSuccess(t *testing.T) {
-	withCollector(t, func(context.Context) ([]rawProcess, error) {
-		return []rawProcess{{PID: 2, Name: "b", Command: "b --x"}, {PID: 1, Name: "a", Command: "a"}}, nil
+	withCollector(t, func(context.Context) ([]snapshotProcess, error) {
+		return []snapshotProcess{{PID: 2, Name: "b", Command: "b --x"}, {PID: 1, Name: "a", Command: "a"}}, nil
 	})
 	got, rpcErr := NewHostHandlers(nil).ProcessSnapshot(context.Background(), json.RawMessage(`{"filter":"B","limit":5}`))
 	if rpcErr != nil {
@@ -31,7 +31,7 @@ func TestProcessSnapshotHandlerSuccess(t *testing.T) {
 }
 
 func TestProcessSnapshotHandlerAcceptsEmptyParams(t *testing.T) {
-	withCollector(t, func(context.Context) ([]rawProcess, error) { return []rawProcess{{PID: 1, Name: "a"}}, nil })
+	withCollector(t, func(context.Context) ([]snapshotProcess, error) { return []snapshotProcess{{PID: 1, Name: "a"}}, nil })
 	for _, raw := range []json.RawMessage{nil, json.RawMessage(`null`), json.RawMessage(`{}`)} {
 		got, rpcErr := NewHostHandlers(nil).ProcessSnapshot(context.Background(), raw)
 		if rpcErr != nil || got.(proto.ProcessSnapshotResult).MatchedCount != 1 {
@@ -45,14 +45,14 @@ func TestProcessSnapshotHandlerErrors(t *testing.T) {
 	tests := []struct {
 		name     string
 		raw      string
-		collect  func(context.Context) ([]rawProcess, error)
+		collect  func(context.Context) ([]snapshotProcess, error)
 		wantCode string
 		wantMsg  string
 	}{
 		{"malformed params", `{"limit":"x"`, nil, proto.ErrInvalidRequest, "invalid process.snapshot params: unexpected end of JSON input"},
 		{"bad sort", `{"sort":"bogus"}`, nil, proto.ErrInvalidRequest, `sort "bogus" is not one of pid, cpu, memory, elapsed`},
-		{"collector failure", `{}`, func(context.Context) ([]rawProcess, error) { return nil, errors.New("boom") }, proto.ErrInternal, "list processes: boom"},
-		{"unsupported passes through", `{}`, func(context.Context) ([]rawProcess, error) { return nil, unsupported }, proto.ErrUnsupported, unsupported.Message},
+		{"collector failure", `{}`, func(context.Context) ([]snapshotProcess, error) { return nil, errors.New("boom") }, proto.ErrInternal, "list processes: boom"},
+		{"unsupported passes through", `{}`, func(context.Context) ([]snapshotProcess, error) { return nil, unsupported }, proto.ErrUnsupported, unsupported.Message},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

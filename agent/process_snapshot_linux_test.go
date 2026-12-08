@@ -55,7 +55,7 @@ func TestCollectLinuxProcessesFakeTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
-	byPID := map[int]rawProcess{}
+	byPID := map[int]snapshotProcess{}
 	for _, p := range got {
 		byPID[p.PID] = p
 	}
@@ -118,7 +118,7 @@ func TestCollectLinuxProcessesRealProc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
-	byPID := map[int]rawProcess{}
+	byPID := map[int]snapshotProcess{}
 	for _, p := range got {
 		byPID[p.PID] = p
 	}
