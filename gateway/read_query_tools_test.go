@@ -62,3 +62,43 @@ func TestMCPServer_JournalQuerySchemaExposesWindowsFilters(t *testing.T) {
 		t.Errorf("description still says cursor and order are unsupported on Windows: %q", journal.Description)
 	}
 }
+
+func TestMCPServer_DockerStatsAndComposeLSAreReadOnlyAndForwardTypedParams(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	ctx, session := connectMCP(t, reg)
+
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	readOnly := map[string]bool{}
+	for _, tool := range tools.Tools {
+		readOnly[tool.Name] = tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	}
+	for _, name := range []string{"docker_stats", "docker_compose_ls"} {
+		if got, ok := readOnly[name]; !ok || !got {
+			t.Errorf("%s registered=%v read-only=%v, want both true", name, ok, got)
+		}
+	}
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"docker_stats", map[string]any{"device_id": "pine", "limit": 7}, `{"operation":"docker_stats","limit":7}`},
+		{"docker_compose_ls", map[string]any{"device_id": "pine"}, `{"operation":"docker_compose_ls"}`},
+	} {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: err=%v res=%+v", tc.tool, err, res)
+		}
+		if d.lastReadQueryParams != tc.want {
+			t.Errorf("%s forwarded %s, want %s", tc.tool, d.lastReadQueryParams, tc.want)
+		}
+	}
+}

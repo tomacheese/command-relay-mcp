@@ -57,6 +57,24 @@ func TestBuildReadQueryCommand_UsesFixedReadOperations(t *testing.T) {
 			want: []string{"ps", "--last", "12", "--format", "{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}", "--all"},
 		},
 		{
+			name: "docker stats takes one snapshot of fixed columns",
+			in:   ReadQueryParams{Operation: readQueryDockerStats, Limit: 12},
+			bin:  "docker",
+			want: []string{"stats", "--no-stream", "--format", "{{.ID}}\\t{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}"},
+		},
+		{
+			name: "docker stats default limit builds the same command",
+			in:   ReadQueryParams{Operation: readQueryDockerStats},
+			bin:  "docker",
+			want: []string{"stats", "--no-stream", "--format", "{{.ID}}\\t{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}"},
+		},
+		{
+			name: "docker compose project listing is JSON",
+			in:   ReadQueryParams{Operation: readQueryDockerComposeLS},
+			bin:  "docker",
+			want: []string{"compose", "ls", "--format", "json"},
+		},
+		{
 			name: "docker inspect selects fixed state fields",
 			in:   ReadQueryParams{Operation: readQueryDockerInspect, Container: "api_1"},
 			bin:  "docker",
@@ -136,6 +154,8 @@ func TestBuildReadQueryCommand_RejectsUnboundedOrMutatingInputs(t *testing.T) {
 		{Operation: "shell", RepositoryPath: repo},
 		{Operation: readQueryGitStatus, RepositoryPath: ""},
 		{Operation: readQueryDockerInspect, Container: "x; rm -rf /"},
+		{Operation: readQueryDockerStats, Limit: 501},
+		{Operation: readQueryDockerStats, Limit: -1},
 		{Operation: readQueryDockerLogs, Container: "api", Tail: 501},
 		{Operation: readQueryDockerLogs, Container: "api", Since: "168h1m"},
 		{Operation: readQuerySystemdStatus, Unit: "--help"},
@@ -187,6 +207,8 @@ func TestReadQuery_RejectsInvalidPagingArgumentsBeforeRunningAnything(t *testing
 		{"tmux newest with cursor", ReadQueryParams{Operation: readQueryTmuxCapture, PaneID: "%1", Order: "newest", Cursor: "t1:0"}, newestWithCursor},
 		{"cursor on git_log", ReadQueryParams{Operation: readQueryGitLog, RepositoryPath: t.TempDir(), Cursor: "d1:x"}, onlyPaged},
 		{"order on docker_ps", ReadQueryParams{Operation: readQueryDockerPS, Order: "oldest"}, onlyPaged},
+		{"cursor on docker_stats", ReadQueryParams{Operation: readQueryDockerStats, Cursor: "d1:x"}, onlyPaged},
+		{"order on docker_compose_ls", ReadQueryParams{Operation: readQueryDockerComposeLS, Order: "oldest"}, onlyPaged},
 		{"cursor on github_issue", ReadQueryParams{Operation: readQueryGitHubIssue, Owner: "o", Repository: "r", Number: 1, Cursor: "d1:x"}, onlyPaged},
 	}
 	called := false

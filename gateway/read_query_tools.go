@@ -52,6 +52,11 @@ type dockerLogsInput struct {
 	Order     string `json:"order,omitempty"`
 }
 
+type dockerStatsInput struct {
+	DeviceID string `json:"device_id"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
 type systemdUnitInput struct {
 	DeviceID string `json:"device_id"`
 	Unit     string `json:"unit"`
@@ -127,6 +132,12 @@ func registerReadQueryTools(server *mcp.Server, reg *Registry) {
 	addReadQueryTool(server, reg, "docker_logs", "Read up to 500 log lines (default 100, set by tail) from a container, with since as a Go duration no longer than 168h (default 1h). By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first as one timestamp-ordered stream with stderr merged in; has_more reports that the page was filled.", func(in dockerLogsInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "docker_logs", Container: in.Container, Tail: in.Tail, Since: in.Since, Cursor: in.Cursor, Order: in.Order}
 	})
+	addReadQueryTool(server, reg, "docker_stats", "Read one resource snapshot of the running Docker containers (stopped containers are not listed). stdout has one tab-separated line per container: id, name, cpu percent, memory usage / limit, memory percent, network I/O received / sent, block I/O read / written, and process count, with values as Docker prints them (for example 20.44% and 153.7MiB / 15.01GiB). limit is 1 to 500 (default 100); lines beyond it are cut and stdout_truncated is set. The snapshot takes a second or two.", func(in dockerStatsInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "docker_stats", Limit: in.Limit}
+	})
+	addReadQueryTool(server, reg, "docker_compose_ls", "List the running Docker Compose projects. stdout is the JSON array printed by docker compose ls, with Name, Status (for example running(2)) and ConfigFiles (the compose file paths) per project. If the Compose plugin is not installed, exit_code is non-zero and stderr says so.", func(in readQueryInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "docker_compose_ls"}
+	})
 	addReadQueryTool(server, reg, "systemd_status", "Read selected status fields for one user systemd unit.", func(in systemdUnitInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "systemd_status", Unit: in.Unit}
 	})
@@ -186,6 +197,8 @@ func readQueryDeviceID(value any) string {
 	case dockerContainerInput:
 		return in.DeviceID
 	case dockerLogsInput:
+		return in.DeviceID
+	case dockerStatsInput:
 		return in.DeviceID
 	case systemdUnitInput:
 		return in.DeviceID

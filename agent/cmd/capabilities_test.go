@@ -59,7 +59,7 @@ func TestBuildCapabilitiesTmuxByPlatform(t *testing.T) {
 
 var (
 	gitTools    = []string{"git_status", "git_diff", "git_log"}
-	dockerTools = []string{"docker_ps", "docker_inspect", "docker_logs"}
+	dockerTools = []string{"docker_ps", "docker_inspect", "docker_logs", "docker_stats", "docker_compose_ls"}
 	tmuxTools   = []string{"tmux_sessions", "tmux_panes", "tmux_capture", "tmux_wait", "tmux_send", "tmux_new_session", "tmux_kill_session"}
 )
 
