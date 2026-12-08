@@ -708,6 +708,42 @@ func TestMCPServer_DevicesListOmitsDockerAndTmuxWhenAgentDidNotReportThem(t *tes
 	}
 }
 
+func TestMCPServer_DevicesListShowsPerToolSupportOnlyWhenReported(t *testing.T) {
+	reg := NewRegistry()
+	registerBareDevice(reg, proto.Hello{
+		DeviceID: "win", OS: "windows", Arch: "amd64",
+		Capabilities: proto.Capabilities{Tools: map[string]proto.ToolSupport{
+			"tmux_send":     {Reason: "tmux is not available on Windows"},
+			"journal_query": {Supported: true, Reason: "cursor and order oldest are not supported on Windows"},
+			"git_log":       {Supported: true},
+		}},
+	})
+	registerBareDevice(reg, proto.Hello{DeviceID: "old-agent", OS: "linux", Arch: "amd64"})
+
+	byID := map[string]map[string]any{}
+	for _, d := range rawDevicesList(t, reg) {
+		byID[d["device_id"].(string)], _ = d["capabilities"].(map[string]any)
+	}
+	want := map[string]any{
+		"tmux_send":     map[string]any{"supported": false, "reason": "tmux is not available on Windows"},
+		"journal_query": map[string]any{"supported": true, "reason": "cursor and order oldest are not supported on Windows"},
+		"git_log":       map[string]any{"supported": true},
+	}
+	got, _ := byID["win"]["tools"].(map[string]any)
+	if len(got) != len(want) {
+		t.Fatalf("tools = %+v, want %+v", got, want)
+	}
+	for name, w := range want {
+		g, _ := got[name].(map[string]any)
+		if len(g) != len(w.(map[string]any)) || g["supported"] != w.(map[string]any)["supported"] || g["reason"] != w.(map[string]any)["reason"] {
+			t.Fatalf("tools[%q] = %+v, want %+v", name, g, w)
+		}
+	}
+	if _, present := byID["old-agent"]["tools"]; present {
+		t.Fatalf("tools must be omitted for an Agent that did not report it: %+v", byID["old-agent"])
+	}
+}
+
 func TestMCPServer_DevicesListShowsSandboxUnavailableReason(t *testing.T) {
 	reg := NewRegistry()
 	registerBareDevice(reg, proto.Hello{

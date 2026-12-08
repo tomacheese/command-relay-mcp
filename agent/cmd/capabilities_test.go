@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"testing"
+
+	"command-relay-mcp/internal/proto"
 )
 
 func stubLookPath(found ...string) func(string) (string, error) {
@@ -17,7 +19,7 @@ func stubLookPath(found ...string) func(string) (string, error) {
 }
 
 func TestBuildCapabilitiesReportsDockerAndTmuxFromLookPath(t *testing.T) {
-	caps := buildCapabilities("linux", true, "", stubLookPath("docker"))
+	caps := buildCapabilities("linux", true, "", "", stubLookPath("docker"))
 	if caps.Docker == nil || !*caps.Docker {
 		t.Fatalf("Docker = %v, want true", caps.Docker)
 	}
@@ -30,11 +32,11 @@ func TestBuildCapabilitiesReportsDockerAndTmuxFromLookPath(t *testing.T) {
 }
 
 func TestBuildCapabilitiesReasonOnlyWhenSandboxUnsupported(t *testing.T) {
-	unsupported := buildCapabilities("linux", false, "no landlock", stubLookPath())
+	unsupported := buildCapabilities("linux", false, "no landlock", "", stubLookPath())
 	if unsupported.CommandRead || unsupported.SandboxUnavailableReason != "no landlock" {
 		t.Fatalf("unsupported = %+v", unsupported)
 	}
-	supported := buildCapabilities("linux", true, "stale reason", stubLookPath())
+	supported := buildCapabilities("linux", true, "stale reason", "", stubLookPath())
 	if !supported.CommandRead || supported.SandboxUnavailableReason != "" {
 		t.Fatalf("supported = %+v", supported)
 	}
@@ -45,12 +47,67 @@ func TestBuildCapabilitiesTmuxByPlatform(t *testing.T) {
 		goos string
 		want bool
 	}{{"windows", false}, {"linux", true}} {
-		caps := buildCapabilities(tc.goos, true, "", stubLookPath("tmux", "docker"))
+		caps := buildCapabilities(tc.goos, true, "", "", stubLookPath("tmux", "docker"))
 		if caps.Tmux == nil || *caps.Tmux != tc.want {
 			t.Fatalf("%s: Tmux = %v, want %v", tc.goos, caps.Tmux, tc.want)
 		}
 		if caps.Docker == nil || !*caps.Docker {
 			t.Fatalf("%s: Docker = %v, want true", tc.goos, caps.Docker)
 		}
+	}
+}
+
+var (
+	gitTools    = []string{"git_status", "git_diff", "git_log"}
+	dockerTools = []string{"docker_ps", "docker_inspect", "docker_logs"}
+	tmuxTools   = []string{"tmux_sessions", "tmux_panes", "tmux_capture", "tmux_wait", "tmux_send", "tmux_new_session", "tmux_kill_session"}
+)
+
+func wantTools(t *testing.T, got map[string]proto.ToolSupport, names []string, want proto.ToolSupport) {
+	t.Helper()
+	for _, name := range names {
+		if got[name] != want {
+			t.Errorf("Tools[%q] = %+v, want %+v", name, got[name], want)
+		}
+	}
+}
+
+func TestBuildCapabilitiesToolsLinuxWithEverything(t *testing.T) {
+	caps := buildCapabilities("linux", true, "", "", stubLookPath("git", "docker", "tmux", "systemctl", "journalctl"))
+	all := append(append(append([]string{"command_read", "systemd_status", "systemd_units", "journal_query", "device_update_check"}, gitTools...), dockerTools...), tmuxTools...)
+	wantTools(t, caps.Tools, all, proto.ToolSupport{Supported: true})
+	if len(caps.Tools) != len(all) {
+		t.Fatalf("Tools has %d entries, want %d: %+v", len(caps.Tools), len(all), caps.Tools)
+	}
+}
+
+func TestBuildCapabilitiesToolsLinuxWithNothing(t *testing.T) {
+	caps := buildCapabilities("linux", false, "", "dev build", stubLookPath())
+	wantTools(t, caps.Tools, []string{"command_read"}, proto.ToolSupport{Reason: "command_read sandbox is not available"})
+	wantTools(t, caps.Tools, gitTools, proto.ToolSupport{Reason: "git not found on PATH"})
+	wantTools(t, caps.Tools, dockerTools, proto.ToolSupport{Reason: "docker not found on PATH"})
+	wantTools(t, caps.Tools, tmuxTools, proto.ToolSupport{Reason: "tmux not found on PATH"})
+	wantTools(t, caps.Tools, []string{"systemd_status", "systemd_units"}, proto.ToolSupport{Reason: "systemctl not found on PATH"})
+	wantTools(t, caps.Tools, []string{"journal_query"}, proto.ToolSupport{Reason: "journalctl not found on PATH"})
+	wantTools(t, caps.Tools, []string{"device_update_check"}, proto.ToolSupport{Reason: "auto-update is disabled: dev build"})
+}
+
+func TestBuildCapabilitiesToolsWindows(t *testing.T) {
+	caps := buildCapabilities("windows", true, "", "", stubLookPath("git", "tmux"))
+	wantTools(t, caps.Tools, tmuxTools, proto.ToolSupport{Reason: "tmux is not available on Windows"})
+	wantTools(t, caps.Tools, []string{"systemd_status", "systemd_units"}, proto.ToolSupport{Supported: true})
+	wantTools(t, caps.Tools, []string{"journal_query"}, proto.ToolSupport{Supported: true, Reason: "cursor and order oldest are not supported on Windows"})
+	wantTools(t, caps.Tools, gitTools, proto.ToolSupport{Supported: true})
+	wantTools(t, caps.Tools, dockerTools, proto.ToolSupport{Reason: "docker not found on PATH"})
+}
+
+func TestBuildCapabilitiesCommandReadToolFollowsSandbox(t *testing.T) {
+	unsupported := buildCapabilities("linux", false, "no landlock", "", stubLookPath())
+	if got := unsupported.Tools["command_read"]; got != (proto.ToolSupport{Reason: "no landlock"}) {
+		t.Fatalf("unsupported command_read = %+v", got)
+	}
+	supported := buildCapabilities("linux", true, "stale reason", "", stubLookPath())
+	if got := supported.Tools["command_read"]; got != (proto.ToolSupport{Supported: true}) {
+		t.Fatalf("supported command_read = %+v", got)
 	}
 }

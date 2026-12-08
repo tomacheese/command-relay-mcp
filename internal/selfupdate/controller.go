@@ -55,6 +55,9 @@ func (c *Controller) Status() proto.UpdateStatus {
 // may be stale, so receivers re-read Status.
 func (c *Controller) Changes() <-chan struct{} { return c.changes }
 
+// DisabledReason is why auto-update is off for this run, or "" when it is on.
+func (c *Controller) DisabledReason() string { return c.disabledReason }
+
 // Trigger asks for an immediate update check. It reports started=false, with
 // no error, when a check is already running or queued; that check's outcome
 // shows up in Status either way. A disabled controller returns ErrDisabled.

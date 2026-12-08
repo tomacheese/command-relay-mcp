@@ -47,6 +47,58 @@ func TestPersistentRegistry_SecondRegistryListsPreviousDevicesOffline(t *testing
 	}
 }
 
+func TestPersistentRegistry_ToolsRoundTripAndOldFileReadsAsNotReported(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	old := `{"devices":[{"device_id":"legacy","os":"linux","arch":"amd64","agent_version":"v1.0.0","capabilities":{"command_read":true,"command_exec":true,"process":true,"filesystem":true},"last_seen_at":"2026-11-30T01:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewPersistentRegistry(path)
+	if err != nil {
+		t.Fatalf("an older registry file must stay readable: %v", err)
+	}
+	list := reg.List()
+	if len(list) != 1 || list[0].Capabilities.Tools != nil {
+		t.Fatalf("List = %+v, want the legacy device with Tools not reported", list)
+	}
+
+	want := map[string]proto.ToolSupport{"tmux_send": {Reason: "tmux not found on PATH"}, "git_log": {Supported: true}}
+	reg.Register(&AgentConn{deviceID: "pine", os: "linux", arch: "amd64", capabilities: proto.Capabilities{Tools: want}})
+
+	second, err := NewPersistentRegistry(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	for _, d := range second.List() {
+		if d.DeviceID != "pine" {
+			continue
+		}
+		got := d.Capabilities.Tools
+		if len(got) != len(want) || got["tmux_send"] != want["tmux_send"] || got["git_log"] != want["git_log"] {
+			t.Fatalf("reloaded Tools = %+v, want %+v", got, want)
+		}
+		return
+	}
+	t.Fatal("pine not found after reload")
+}
+
+func TestPersistentRegistry_LoadBoundsOversizedTools(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	long := strings.Repeat("r", proto.MaxUpdateTextBytes+5)
+	file := `{"devices":[{"device_id":"pine","capabilities":{"tools":{"docker_ps":{"supported":false,"reason":"` + long + `"},"":{"supported":true}}},"last_seen_at":"2026-11-30T01:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewPersistentRegistry(path)
+	if err != nil {
+		t.Fatalf("NewPersistentRegistry: %v", err)
+	}
+	got := reg.List()[0].Capabilities.Tools
+	if len(got) != 1 || got["docker_ps"].Reason != strings.Repeat("r", proto.MaxUpdateTextBytes) {
+		t.Fatalf("Tools = %+v, want one docker_ps entry with its reason cut", got)
+	}
+}
+
 func TestPersistentRegistry_MissingFileIsEmptyAndCreatedWithOwnerOnlyMode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "devices.json")
 	reg, err := NewPersistentRegistry(path)
