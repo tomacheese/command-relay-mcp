@@ -231,6 +231,56 @@ func TestMCPServer_ReadQueryToolsAreReadOnlyAndRouteToAgent(t *testing.T) {
 	}
 }
 
+func TestMCPServer_ScheduledTasksRoutesToDeviceWithLimit(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	var found *mcp.Tool
+	for _, tool := range tools.Tools {
+		if tool.Name == "scheduled_tasks" {
+			found = tool
+		}
+	}
+	if found == nil {
+		t.Fatal("scheduled_tasks is not registered")
+	}
+	if found.Annotations == nil || !found.Annotations.ReadOnlyHint {
+		t.Errorf("scheduled_tasks annotations = %+v, want ReadOnlyHint", found.Annotations)
+	}
+
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "scheduled_tasks",
+		Arguments: map[string]any{"device_id": "pine", "limit": 25},
+	})
+	if err != nil {
+		t.Fatalf("CallTool scheduled_tasks: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("scheduled_tasks returned tool error: %+v", result.Content)
+	}
+	if want := `{"operation":"scheduled_tasks","limit":25}`; d.lastReadQueryParams != want {
+		t.Fatalf("Agent params = %s, want %s", d.lastReadQueryParams, want)
+	}
+}
+
 func TestMCPServer_CommandExecCarriesClientContextID(t *testing.T) {
 	reg := NewRegistry()
 	wsSrv := newFakeAgentServer(t, reg)
@@ -428,6 +478,64 @@ func TestMCPServer_FileUploadForwardsParamsAndReturnsResult(t *testing.T) {
 	}
 }
 
+func TestMCPServer_FileDownloadForwardsParamsAndReturnsResult(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "file_download" && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
+			t.Fatalf("file_download annotations = %+v, want ReadOnlyHint", tool.Annotations)
+		}
+	}
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "file_download", Arguments: map[string]any{
+		"device_id": "pine", "path": "/tmp/big", "download_id": "d1", "offset": 4, "max_bytes": 3, "encoding": "gzip",
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("file_download: err=%v res=%+v", err, res)
+	}
+	var got agent.FileDownloadParams
+	if err := json.Unmarshal(d.lastFileDownloadParams, &got); err != nil {
+		t.Fatalf("unmarshal forwarded params %s: %v", d.lastFileDownloadParams, err)
+	}
+	if got.Path != "/tmp/big" || got.DownloadID != "d1" || got.Offset == nil || *got.Offset != 4 || got.MaxBytes == nil || *got.MaxBytes != 3 || got.Encoding != "gzip" {
+		t.Fatalf("forwarded params = %s", d.lastFileDownloadParams)
+	}
+	var out agent.FileDownloadResult
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal result %s: %v", raw, err)
+	}
+	if out.DownloadID != "d1" || out.Size != 9 || out.SHA256 != "s" || out.Chunk == nil || out.Chunk.Encoding != "gzip" || out.Chunk.Length != 3 || !out.Chunk.HasMore {
+		t.Fatalf("result = %+v", out)
+	}
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "file_download", Arguments: map[string]any{"device_id": "pine", "path": "/tmp/big"}})
+	if err != nil || res.IsError {
+		t.Fatalf("file_download start: err=%v res=%+v", err, res)
+	}
+	if string(d.lastFileDownloadParams) != `{"path":"/tmp/big"}` {
+		t.Fatalf("forwarded start params = %s, want only path", d.lastFileDownloadParams)
+	}
+}
+
 func TestMCPServer_AcceptsRequestWithNoCredentials(t *testing.T) {
 	reg := NewRegistry()
 	handler := NewMCPHTTPHandlerNoAuth(reg)
@@ -519,14 +627,16 @@ func TestNewMCPMux_UnrelatedPathGets404(t *testing.T) {
 }
 
 type testDialedDevice struct {
-	ws                   *websocket.Conn
-	lastClientContextID  string
-	lastFileReadParams   json.RawMessage
-	lastFileUploadParams json.RawMessage
-	lastTmuxMethod       string
-	lastTmuxParams       string
-	lastCommandParams    json.RawMessage
-	lastExecGetParams    json.RawMessage
+	ws                     *websocket.Conn
+	lastClientContextID    string
+	lastFileReadParams     json.RawMessage
+	lastFileUploadParams   json.RawMessage
+	lastFileDownloadParams json.RawMessage
+	lastTmuxMethod         string
+	lastTmuxParams         string
+	lastReadQueryParams    string
+	lastCommandParams      json.RawMessage
+	lastExecGetParams      json.RawMessage
 }
 
 func newTestDialedDevice(t *testing.T, wsURL, deviceID string) *testDialedDevice {
@@ -574,6 +684,7 @@ func (d *testDialedDevice) serve() {
 			d.lastExecGetParams = req.Params
 			resp.Result = json.RawMessage(`{"execution":{},"process":{"state":"running","exit_code":null,"stdout":"ab","stderr":"","next_stdout_offset":5,"next_stderr_offset":0,"stdout_dropped_bytes":3,"stderr_dropped_bytes":0,"has_more_output":false}}`)
 		case proto.MethodReadQuery:
+			d.lastReadQueryParams = string(req.Params)
 			resp.Result = json.RawMessage(`{"stdout":"read query result","exit_code":0}`)
 		case proto.MethodTmuxSend:
 			d.lastTmuxMethod = req.Method
@@ -584,6 +695,9 @@ func (d *testDialedDevice) serve() {
 		case proto.MethodFileUpload:
 			d.lastFileUploadParams = req.Params
 			resp.Result = json.RawMessage(`{"received":4,"chunk_sha256":"c","sha256":"s","committed":true}`)
+		case proto.MethodFileDownload:
+			d.lastFileDownloadParams = req.Params
+			resp.Result = json.RawMessage(`{"download_id":"d1","size":9,"mtime":"2026-12-08T00:00:00Z","sha256":"s","chunk":{"offset":4,"length":3,"encoding":"gzip","content_base64":"eA==","chunk_sha256":"c","has_more":true}}`)
 		case proto.MethodFileRead:
 			d.lastFileReadParams = req.Params
 			resp.Result = json.RawMessage(`{"content_base64":"aGVsbG8=","size":5}`)
@@ -705,6 +819,42 @@ func TestMCPServer_DevicesListOmitsDockerAndTmuxWhenAgentDidNotReportThem(t *tes
 	}
 	if _, present := caps["tmux"]; present {
 		t.Fatalf("tmux must be omitted for an Agent that did not report it: %+v", caps)
+	}
+}
+
+func TestMCPServer_DevicesListShowsPerToolSupportOnlyWhenReported(t *testing.T) {
+	reg := NewRegistry()
+	registerBareDevice(reg, proto.Hello{
+		DeviceID: "win", OS: "windows", Arch: "amd64",
+		Capabilities: proto.Capabilities{Tools: map[string]proto.ToolSupport{
+			"tmux_send":     {Reason: "tmux is not available on Windows"},
+			"journal_query": {Supported: true, Reason: "cursor and order oldest are not supported on Windows"},
+			"git_log":       {Supported: true},
+		}},
+	})
+	registerBareDevice(reg, proto.Hello{DeviceID: "old-agent", OS: "linux", Arch: "amd64"})
+
+	byID := map[string]map[string]any{}
+	for _, d := range rawDevicesList(t, reg) {
+		byID[d["device_id"].(string)], _ = d["capabilities"].(map[string]any)
+	}
+	want := map[string]any{
+		"tmux_send":     map[string]any{"supported": false, "reason": "tmux is not available on Windows"},
+		"journal_query": map[string]any{"supported": true, "reason": "cursor and order oldest are not supported on Windows"},
+		"git_log":       map[string]any{"supported": true},
+	}
+	got, _ := byID["win"]["tools"].(map[string]any)
+	if len(got) != len(want) {
+		t.Fatalf("tools = %+v, want %+v", got, want)
+	}
+	for name, w := range want {
+		g, _ := got[name].(map[string]any)
+		if len(g) != len(w.(map[string]any)) || g["supported"] != w.(map[string]any)["supported"] || g["reason"] != w.(map[string]any)["reason"] {
+			t.Fatalf("tools[%q] = %+v, want %+v", name, g, w)
+		}
+	}
+	if _, present := byID["old-agent"]["tools"]; present {
+		t.Fatalf("tools must be omitted for an Agent that did not report it: %+v", byID["old-agent"])
 	}
 }
 

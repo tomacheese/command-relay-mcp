@@ -46,7 +46,7 @@ type AgentConn struct {
 
 func newAgentConn(ws *websocket.Conn, hello proto.Hello) *AgentConn {
 	c := &AgentConn{
-		deviceID: hello.DeviceID, os: hello.OS, arch: hello.Arch, agentVersion: hello.AgentVersion, capabilities: hello.Capabilities,
+		deviceID: hello.DeviceID, os: hello.OS, arch: hello.Arch, agentVersion: hello.AgentVersion, capabilities: hello.Capabilities.Sanitized(),
 		ws: ws, pending: make(map[string]chan *proto.Response), closed: make(chan struct{}),
 	}
 	if hello.Update != nil {

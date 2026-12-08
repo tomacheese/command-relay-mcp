@@ -73,11 +73,13 @@ func formatServiceUnitLine(info serviceInfo) string {
 	return fmt.Sprintf("%s loaded %s %s %s\n", info.Name, active, sub, info.Description)
 }
 
-// journalXPath builds the event query matching events logged by a provider
-// named like one of names, or whose event data names one of them, at or after
-// since. Names containing a single quote are skipped because XPath 1.0 has
-// no way to escape it; callers validate the primary unit name beforehand.
-func journalXPath(since time.Time, names ...string) string {
+// journalXPath builds the event query for events at or after since. A
+// non-empty levelClause (a condition on Level) restricts the severity. Empty
+// names and names containing a single quote are skipped (XPath 1.0 has no way
+// to escape it; callers validate the primary unit name beforehand). When names
+// remain, the query also matches only events logged by a provider named like
+// one of them, or whose event data names one of them.
+func journalXPath(since time.Time, levelClause string, names ...string) string {
 	var matches []string
 	for _, name := range names {
 		if name == "" || strings.ContainsRune(name, '\'') {
@@ -85,14 +87,23 @@ func journalXPath(since time.Time, names ...string) string {
 		}
 		matches = append(matches, fmt.Sprintf("System[Provider[@Name='%s']]", name), fmt.Sprintf("EventData[Data='%s']", name))
 	}
-	return fmt.Sprintf("*[System[TimeCreated[@SystemTime>='%s']] and (%s)]",
-		since.UTC().Format("2006-01-02T15:04:05.000Z"), strings.Join(matches, " or "))
+	query := fmt.Sprintf("System[TimeCreated[@SystemTime>='%s']]", since.UTC().Format("2006-01-02T15:04:05.000Z"))
+	if levelClause != "" {
+		query += fmt.Sprintf(" and System[%s]", levelClause)
+	}
+	if len(matches) > 0 {
+		query += fmt.Sprintf(" and (%s)", strings.Join(matches, " or "))
+	}
+	return "*[" + query + "]"
 }
 
-// eventLine is one rendered event: its UTC time and one output line.
+// eventLine is one rendered event: its UTC time, the channel it was read
+// from, its record ID within that channel, and one output line.
 type eventLine struct {
-	At   time.Time
-	Text string
+	At       time.Time
+	Channel  string
+	RecordID uint64
+	Text     string
 }
 
 // eventXML holds the fields of a Windows event XML document that
@@ -102,10 +113,11 @@ type eventXML struct {
 		Provider struct {
 			Name string `xml:"Name,attr"`
 		} `xml:"Provider"`
-		EventID     int    `xml:"EventID"`
-		Level       int    `xml:"Level"`
-		Channel     string `xml:"Channel"`
-		TimeCreated struct {
+		EventID       int    `xml:"EventID"`
+		Level         int    `xml:"Level"`
+		Channel       string `xml:"Channel"`
+		EventRecordID uint64 `xml:"EventRecordID"`
+		TimeCreated   struct {
 			SystemTime string `xml:"SystemTime,attr"`
 		} `xml:"TimeCreated"`
 	} `xml:"System"`
@@ -144,7 +156,7 @@ func formatEventXML(raw string) (eventLine, error) {
 	}
 	line := fmt.Sprintf("%s %s %s[%d] %s: %s\n", at.UTC().Format("2006-01-02T15:04:05.000Z"),
 		event.System.Channel, event.System.Provider.Name, event.System.EventID, level, strings.Join(data, " "))
-	return eventLine{At: at, Text: line}, nil
+	return eventLine{At: at, RecordID: event.System.EventRecordID, Text: line}, nil
 }
 
 // mergeEvents combines events from several channels, newest first, and keeps

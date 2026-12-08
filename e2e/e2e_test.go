@@ -132,6 +132,7 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	d.Handle(proto.MethodFileList, fileHandlers.List)
 	d.Handle(proto.MethodFileWrite, fileHandlers.Write)
 	d.Handle(proto.MethodFileUpload, fileHandlers.Upload)
+	d.Handle(proto.MethodFileDownload, fileHandlers.Download)
 	d.Handle(proto.MethodFileMove, fileHandlers.Move)
 	d.Handle(proto.MethodFileDelete, fileHandlers.Delete)
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
@@ -144,7 +145,11 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	_, tmuxErr := exec.LookPath("tmux")
 	hasDocker, hasTmux := dockerErr == nil, tmuxErr == nil
 	d.Handle(proto.MethodHostOverview, agent.NewHostHandlers(func() (*bool, *bool) { return &hasDocker, &hasTmux }).Overview)
-	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true, Docker: &hasDocker, Tmux: &hasTmux}
+	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true, Docker: &hasDocker, Tmux: &hasTmux,
+		Tools: map[string]proto.ToolSupport{
+			"command_read": {Supported: sandboxSupported, Reason: "e2e sandbox reason"},
+			"tmux_send":    {Reason: "e2e tmux reason"},
+		}}
 	conn := agent.NewConnection(agentCfg, d, caps)
 	go conn.Run(ctx)
 }
@@ -204,6 +209,25 @@ func callToolOn(t *testing.T, session *mcp.ClientSession, name string, args map[
 	}
 }
 
+// callToolExpectError calls a tool that must fail and returns its error text.
+func (h *harness) callToolExpectError(t *testing.T, name string, args map[string]any) string {
+	t.Helper()
+	res, err := h.mcpClient.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("CallTool %s: %v", name, err)
+	}
+	if !res.IsError {
+		t.Fatalf("CallTool %s succeeded, want a tool error: %+v", name, res.StructuredContent)
+	}
+	var msg string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			msg += tc.Text
+		}
+	}
+	return msg
+}
+
 func TestE2E_DevicesListAndPing(t *testing.T) {
 	h := newHarness(t)
 
@@ -218,6 +242,12 @@ func TestE2E_DevicesListAndPing(t *testing.T) {
 	}
 	if got.Capabilities.Docker == nil || got.Capabilities.Tmux == nil {
 		t.Fatalf("capabilities = %+v, want docker and tmux reported", got.Capabilities)
+	}
+	if tool := got.Capabilities.Tools["tmux_send"]; tool != (proto.ToolSupport{Reason: "e2e tmux reason"}) {
+		t.Fatalf("tools[tmux_send] = %+v, want the Agent's report", tool)
+	}
+	if _, ok := got.Capabilities.Tools["command_read"]; !ok || len(got.Capabilities.Tools) != 2 {
+		t.Fatalf("tools = %+v, want command_read and tmux_send", got.Capabilities.Tools)
 	}
 
 	var ping agent.PingResult

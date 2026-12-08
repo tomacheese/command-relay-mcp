@@ -1,7 +1,16 @@
-//go:build !linux && !windows
+//go:build !windows && !linux
 
 package agent
 
-// collectHost has no platform-specific values here; only the portable fields
-// are reported.
-func collectHost(res *HostOverviewResult) {}
+import (
+	"runtime"
+
+	"command-relay-mcp/internal/proto"
+)
+
+func platformHostOverview() (proto.HostOverviewResult, *proto.RPCError) {
+	return proto.HostOverviewResult{}, &proto.RPCError{
+		Code:    proto.ErrUnsupported,
+		Message: "host_overview is not implemented on " + runtime.GOOS,
+	}
+}

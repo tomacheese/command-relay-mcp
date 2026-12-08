@@ -1,31 +1,44 @@
-//go:build windows
-
 package agent
 
-import "testing"
+import (
+	"fmt"
+	"os"
+	"testing"
 
-func TestCollectHostWindowsReportsRealValues(t *testing.T) {
-	var res HostOverviewResult
-	collectHost(&res)
+	"golang.org/x/sys/windows"
+)
 
-	if res.UptimeSeconds == nil || *res.UptimeSeconds < 0 {
-		t.Errorf("UptimeSeconds = %v, want a non-negative value", res.UptimeSeconds)
+func TestPlatformHostOverviewOnWindows(t *testing.T) {
+	result, rpcErr := platformHostOverview()
+	if rpcErr != nil {
+		t.Fatalf("platformHostOverview error: %+v", rpcErr)
 	}
-	if res.LoadAverage != nil {
-		t.Errorf("LoadAverage = %+v, want nil on Windows", res.LoadAverage)
+	version := windows.RtlGetVersion()
+	wantVersion := fmt.Sprintf("%d.%d.%d", version.MajorVersion, version.MinorVersion, version.BuildNumber)
+	if result.OSVersion != wantVersion {
+		t.Errorf("OSVersion = %q, want %q", result.OSVersion, wantVersion)
 	}
-	if res.Memory == nil || res.Memory.TotalBytes == 0 {
-		t.Fatalf("Memory = %+v, want a non-zero total", res.Memory)
+	if want := windowsOSName(version.BuildNumber, version.ProductType); result.OSName != want {
+		t.Errorf("OSName = %q, want %q", result.OSName, want)
 	}
-	if res.Memory.AvailableBytes == nil || *res.Memory.AvailableBytes > res.Memory.TotalBytes {
-		t.Errorf("Memory.AvailableBytes = %v, want a value not above the total %d", res.Memory.AvailableBytes, res.Memory.TotalBytes)
+	if result.UptimeSeconds == nil || *result.UptimeSeconds == 0 {
+		t.Errorf("UptimeSeconds = %v, want a positive value", result.UptimeSeconds)
 	}
-	if len(res.Filesystems) == 0 {
-		t.Fatal("Filesystems is empty, want at least one fixed drive")
+	if result.Memory == nil || result.Memory.AvailableBytes == 0 || result.Memory.TotalBytes < result.Memory.AvailableBytes {
+		t.Errorf("Memory = %+v, want 0 < available <= total", result.Memory)
 	}
-	for _, fs := range res.Filesystems {
-		if fs.MountPoint == "" || fs.TotalBytes == 0 || fs.FreeBytes > fs.TotalBytes {
-			t.Errorf("implausible filesystem %+v", fs)
+
+	systemDrive := os.Getenv("SystemDrive") + `\`
+	found := false
+	for _, disk := range result.Disks {
+		if disk.TotalBytes < disk.FreeBytes {
+			t.Errorf("disk %s total %d < free %d", disk.Path, disk.TotalBytes, disk.FreeBytes)
 		}
+		if disk.Path == systemDrive {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Disks = %+v, want an entry for %s", result.Disks, systemDrive)
 	}
 }

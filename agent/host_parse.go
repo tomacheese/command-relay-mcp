@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"command-relay-mcp/internal/proto"
 )
 
 // pseudoFilesystems are kernel-internal filesystem types with no storage
@@ -28,7 +30,7 @@ type mountEntry struct {
 }
 
 // parseUptime reads /proc/uptime and returns whole seconds.
-func parseUptime(data string) (int64, error) {
+func parseUptime(data string) (uint64, error) {
 	fields := strings.Fields(data)
 	if len(fields) == 0 {
 		return 0, fmt.Errorf("uptime: empty input")
@@ -37,32 +39,32 @@ func parseUptime(data string) (int64, error) {
 	if err != nil || seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
 		return 0, fmt.Errorf("uptime: invalid value %q", fields[0])
 	}
-	return int64(seconds), nil
+	return uint64(seconds), nil
 }
 
 // parseLoadAvg reads the first three fields of /proc/loadavg.
-func parseLoadAvg(data string) (HostLoadAverage, error) {
+func parseLoadAvg(data string) (proto.HostLoadAverage, error) {
 	fields := strings.Fields(data)
 	if len(fields) < 3 {
-		return HostLoadAverage{}, fmt.Errorf("loadavg: want at least 3 fields, got %d", len(fields))
+		return proto.HostLoadAverage{}, fmt.Errorf("loadavg: want at least 3 fields, got %d", len(fields))
 	}
 	var values [3]float64
 	for i := range values {
 		v, err := strconv.ParseFloat(fields[i], 64)
 		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-			return HostLoadAverage{}, fmt.Errorf("loadavg: invalid field %d %q", i+1, fields[i])
+			return proto.HostLoadAverage{}, fmt.Errorf("loadavg: invalid field %d %q", i+1, fields[i])
 		}
 		values[i] = v
 	}
-	return HostLoadAverage{One: values[0], Five: values[1], Fifteen: values[2]}, nil
+	return proto.HostLoadAverage{One: values[0], Five: values[1], Fifteen: values[2]}, nil
 }
 
-// parseMemInfo reads MemTotal and, when present, MemAvailable from
-// /proc/meminfo. Both are reported in kB by the kernel.
-func parseMemInfo(data string) (HostMemory, error) {
-	var total uint64
-	var available *uint64
-	haveTotal := false
+// parseMemInfo reads MemTotal and MemAvailable from /proc/meminfo. Both are
+// reported in kB by the kernel; a kernel without MemAvailable (before 3.14)
+// is an error because the result has no way to leave one of them out.
+func parseMemInfo(data string) (proto.HostMemory, error) {
+	var total, available uint64
+	var haveTotal, haveAvailable bool
 	for _, line := range strings.Split(data, "\n") {
 		name, rest, ok := strings.Cut(line, ":")
 		if !ok || (name != "MemTotal" && name != "MemAvailable") {
@@ -70,23 +72,44 @@ func parseMemInfo(data string) (HostMemory, error) {
 		}
 		fields := strings.Fields(rest)
 		if len(fields) != 2 || fields[1] != "kB" {
-			return HostMemory{}, fmt.Errorf("meminfo: malformed %s line %q", name, line)
+			return proto.HostMemory{}, fmt.Errorf("meminfo: malformed %s line %q", name, line)
 		}
 		kb, err := strconv.ParseUint(fields[0], 10, 64)
 		if err != nil || kb > math.MaxUint64/1024 {
-			return HostMemory{}, fmt.Errorf("meminfo: invalid %s value %q", name, fields[0])
+			return proto.HostMemory{}, fmt.Errorf("meminfo: invalid %s value %q", name, fields[0])
 		}
 		if name == "MemTotal" {
 			total, haveTotal = kb*1024, true
 		} else {
-			v := kb * 1024
-			available = &v
+			available, haveAvailable = kb*1024, true
 		}
 	}
-	if !haveTotal {
-		return HostMemory{}, fmt.Errorf("meminfo: MemTotal not found")
+	if !haveTotal || !haveAvailable {
+		return proto.HostMemory{}, fmt.Errorf("meminfo: MemTotal and MemAvailable are both required (found MemTotal=%t MemAvailable=%t)", haveTotal, haveAvailable)
 	}
-	return HostMemory{TotalBytes: total, AvailableBytes: available}, nil
+	return proto.HostMemory{TotalBytes: total, AvailableBytes: available}, nil
+}
+
+// parseOSRelease reads NAME and VERSION_ID from /etc/os-release. Either is
+// empty when absent (rolling distributions have no VERSION_ID).
+func parseOSRelease(data string) (name, versionID string) {
+	for _, line := range strings.Split(data, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if n := len(value); n >= 2 && (value[0] == '"' || value[0] == '\'') && value[n-1] == value[0] {
+			value = value[1 : n-1]
+		}
+		switch key {
+		case "NAME":
+			name = value
+		case "VERSION_ID":
+			versionID = value
+		}
+	}
+	return name, versionID
 }
 
 // parseMountInfo reads /proc/self/mountinfo. The layout is

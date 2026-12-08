@@ -232,7 +232,21 @@ func TestController_DisabledNeverChecksAndRejectsTrigger(t *testing.T) {
 			if !errors.Is(err, ErrDisabled) {
 				t.Errorf("Trigger error %v does not wrap ErrDisabled", err)
 			}
+			if got, want := c.DisabledReason(), strings.TrimPrefix(tt.wantErr, "auto-update is disabled: "); got != want {
+				t.Errorf("DisabledReason() = %q, want %q", got, want)
+			}
 			time.Sleep(20 * time.Millisecond)
 		})
+	}
+}
+
+func TestController_EnabledHasNoDisabledReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	c := startController(t, srv.URL)
+	if got := c.DisabledReason(); got != "" {
+		t.Errorf("DisabledReason() = %q, want empty for an enabled controller", got)
 	}
 }

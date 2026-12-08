@@ -4,6 +4,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"command-relay-mcp/internal/proto"
 )
 
 // hostFSTimeout bounds the whole filesystem step; it is a variable only so
@@ -39,7 +41,7 @@ type fsProbeResult struct {
 // answered within hostFSTimeout, sorted by mount point. incomplete is true
 // when a mount was skipped or did not answer in time. A mount whose probe
 // fails or reports no capacity is dropped without marking incomplete.
-func collectFilesystems(entries []mountEntry, stat fsStatFunc) (filesystems []HostFilesystem, incomplete bool) {
+func collectFilesystems(entries []mountEntry, stat fsStatFunc) (disks []proto.HostDisk, incomplete bool) {
 	// Buffered so a probe that finishes after the deadline never blocks.
 	results := make(chan fsProbeResult, len(entries))
 	started := 0
@@ -77,12 +79,12 @@ collect:
 			if r.stat.FSType != "" {
 				fsType = r.stat.FSType
 			}
-			filesystems = append(filesystems, HostFilesystem{MountPoint: r.entry.MountPoint, FSType: fsType, TotalBytes: r.stat.Total, FreeBytes: r.stat.Free})
+			disks = append(disks, proto.HostDisk{Path: r.entry.MountPoint, FSType: fsType, TotalBytes: r.stat.Total, FreeBytes: r.stat.Free})
 		case <-timer.C:
 			incomplete = true
 			break collect
 		}
 	}
-	sort.Slice(filesystems, func(i, j int) bool { return filesystems[i].MountPoint < filesystems[j].MountPoint })
-	return filesystems, incomplete
+	sort.Slice(disks, func(i, j int) bool { return disks[i].Path < disks[j].Path })
+	return disks, incomplete
 }

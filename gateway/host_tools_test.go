@@ -3,117 +3,101 @@ package gateway
 import (
 	"encoding/json"
 	"reflect"
-	"sort"
+	"strings"
 	"testing"
 
-	"command-relay-mcp/agent"
 	"command-relay-mcp/internal/proto"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const hostOverviewReplyJSON = `{"os":"linux","arch":"amd64","hostname":"h1","uptime_seconds":0,` +
-	`"load_average":{"one":0.5,"five":0.25,"fifteen":0.125},` +
-	`"memory":{"total_bytes":16777216,"available_bytes":8388608},` +
-	`"filesystems":[{"mount_point":"/","fs_type":"ext4","total_bytes":1000,"free_bytes":400}],` +
-	`"filesystems_incomplete":true,"docker":true,"tmux":false}`
-
-func hostOverviewReply(_ string, req proto.Request) (json.RawMessage, *proto.RPCError, bool) {
-	if req.Method != proto.MethodHostOverview {
-		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "unexpected method " + req.Method}, true
+func hostOverviewFixture() proto.HostOverviewResult {
+	uptime := uint64(90061)
+	return proto.HostOverviewResult{
+		OS: "windows", Arch: "amd64", OSName: "Windows 11", OSVersion: "10.0.26200",
+		UptimeSeconds: &uptime,
+		Memory:        &proto.HostMemory{TotalBytes: 17179869184, AvailableBytes: 8589934592},
+		Disks:         []proto.HostDisk{{Path: `C:\`, TotalBytes: 512110190592, FreeBytes: 256055095296}},
 	}
-	if string(req.Params) != "{}" {
-		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "params = " + string(req.Params) + ", want {}"}, true
-	}
-	return json.RawMessage(hostOverviewReplyJSON), nil, true
 }
 
-func TestHostOverviewTool_IsReadOnlyWithOnlyDeviceIDInput(t *testing.T) {
+func hostOverviewReply(deviceID string, req proto.Request) (json.RawMessage, *proto.RPCError, bool) {
+	if req.Method != proto.MethodHostOverview {
+		return nil, nil, false
+	}
+	raw, err := json.Marshal(hostOverviewFixture())
+	if err != nil {
+		panic(err)
+	}
+	return raw, nil, true
+}
+
+func TestHostOverviewToolIsReadOnlyWithDeviceIDOnlyInput(t *testing.T) {
 	e := newBatchEnv(t)
 	tools, err := e.session.ListTools(e.ctx, &mcp.ListToolsParams{})
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	var tool *mcp.Tool
-	for _, candidate := range tools.Tools {
-		if candidate.Name == "host_overview" {
-			tool = candidate
+	for _, tool := range tools.Tools {
+		if tool.Name != "host_overview" {
+			continue
 		}
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Errorf("host_overview annotations = %+v, want ReadOnlyHint", tool.Annotations)
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal schema: %v", err)
+		}
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatalf("unmarshal schema: %v", err)
+		}
+		if len(schema.Properties) != 1 || schema.Properties["device_id"] == nil {
+			t.Errorf("host_overview input properties = %v, want only device_id", schema.Properties)
+		}
+		return
 	}
-	if tool == nil {
-		t.Fatal("host_overview is not listed")
-	}
-	if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-		t.Fatalf("host_overview annotations = %+v, want ReadOnlyHint", tool.Annotations)
-	}
-	schemaJSON, err := json.Marshal(tool.InputSchema)
+	t.Fatal("host_overview is not listed")
+}
+
+func TestHostOverviewToolReturnsTypedResult(t *testing.T) {
+	e := newBatchEnv(t)
+	e.addDevice("win", hostOverviewReply)
+
+	res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "host_overview", Arguments: map[string]any{"device_id": "win"}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("CallTool: %v", err)
 	}
-	var schema struct {
-		Properties map[string]json.RawMessage `json:"properties"`
+	if res.IsError {
+		t.Fatalf("tool error: %s", errorText(t, res))
 	}
-	if err := json.Unmarshal(schemaJSON, &schema); err != nil {
-		t.Fatal(err)
+	var got proto.HostOverviewResult
+	if err := unmarshalStructured(res.StructuredContent, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
 	}
-	var props []string
-	for name := range schema.Properties {
-		props = append(props, name)
-	}
-	sort.Strings(props)
-	if want := []string{"device_id"}; !reflect.DeepEqual(props, want) {
-		t.Fatalf("host_overview input properties = %v, want %v", props, want)
+	if want := hostOverviewFixture(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("result = %+v, want %+v", got, want)
 	}
 }
 
-func TestHostOverviewTool_RoundTripsAgentResult(t *testing.T) {
+func TestHostOverviewToolSurfacesUnsupported(t *testing.T) {
 	e := newBatchEnv(t)
-	e.addDevice("a", hostOverviewReply)
-
-	res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "host_overview", Arguments: map[string]any{"device_id": "a"}})
-	if err != nil || res.IsError {
-		t.Fatalf("host_overview: err=%v res=%+v", err, res)
-	}
-	var out agent.HostOverviewResult
-	if err := unmarshalStructured(res.StructuredContent, &out); err != nil {
-		t.Fatal(err)
-	}
-	var want agent.HostOverviewResult
-	if err := json.Unmarshal([]byte(hostOverviewReplyJSON), &want); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(out, want) {
-		t.Fatalf("result = %+v, want %+v", out, want)
-	}
-	if out.UptimeSeconds == nil || *out.UptimeSeconds != 0 || !out.FilesystemsIncomplete {
-		t.Fatalf("result lost uptime_seconds 0 or filesystems_incomplete: %+v", out)
-	}
-}
-
-func TestHostOverviewTool_OmitsFieldsTheAgentOmitted(t *testing.T) {
-	e := newBatchEnv(t)
-	e.addDevice("a", func(string, proto.Request) (json.RawMessage, *proto.RPCError, bool) {
-		return json.RawMessage(`{"os":"windows","arch":"amd64","docker":false,"tmux":false}`), nil, true
+	e.addDevice("linux", func(deviceID string, req proto.Request) (json.RawMessage, *proto.RPCError, bool) {
+		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "host_overview is not implemented on linux"}, true
 	})
 
-	res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "host_overview", Arguments: map[string]any{"device_id": "a"}})
-	if err != nil || res.IsError {
-		t.Fatalf("host_overview: err=%v res=%+v", err, res)
+	res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "host_overview", Arguments: map[string]any{"device_id": "linux"}})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
 	}
-	fields, ok := res.StructuredContent.(map[string]any)
-	if !ok {
-		t.Fatalf("structured content = %T, want object", res.StructuredContent)
-	}
-	var keys []string
-	for k := range fields {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	if want := []string{"arch", "docker", "os", "tmux"}; !reflect.DeepEqual(keys, want) {
-		t.Fatalf("structured content keys = %v, want %v", keys, want)
+	if text := errorText(t, res); !strings.Contains(text, "unsupported") || !strings.Contains(text, "host_overview is not implemented on linux") {
+		t.Fatalf("error text = %q, want the unsupported code and message", text)
 	}
 }
 
-func TestBatchCall_AcceptsHostOverviewAsReadOnlyFanOut(t *testing.T) {
+func TestBatchCallAcceptsHostOverviewFanOut(t *testing.T) {
 	e := newBatchEnv(t)
 	e.addDevice("a", hostOverviewReply)
 	e.addDevice("b", hostOverviewReply)
@@ -128,8 +112,72 @@ func TestBatchCall_AcceptsHostOverviewAsReadOnlyFanOut(t *testing.T) {
 		t.Fatalf("results = %+v, want 2", out.Results)
 	}
 	for _, item := range out.Results {
-		if item.Status != "ok" {
-			t.Fatalf("item = %+v (error %+v), want ok: host_overview is read-only so fan-out is allowed", item, item.Error)
+		var got proto.HostOverviewResult
+		if err := unmarshalStructured(item.Result, &got); err != nil || item.Status != "ok" {
+			t.Fatalf("item = %+v (unmarshal error %v)", item, err)
 		}
+		if got.OSName != "Windows 11" {
+			t.Errorf("device %s OSName = %q", item.DeviceID, got.OSName)
+		}
+	}
+}
+
+func linuxHostOverviewFixture() proto.HostOverviewResult {
+	uptime := uint64(0)
+	docker, tmux := true, false
+	return proto.HostOverviewResult{
+		OS: "linux", Arch: "amd64", OSName: "Ubuntu", OSVersion: "24.04", Hostname: "pine",
+		UptimeSeconds:   &uptime,
+		LoadAverage:     &proto.HostLoadAverage{One: 0.5, Five: 0.25, Fifteen: 0.125},
+		Memory:          &proto.HostMemory{TotalBytes: 16777216, AvailableBytes: 8388608},
+		Disks:           []proto.HostDisk{{Path: "/", FSType: "ext4", TotalBytes: 1000, FreeBytes: 400}},
+		DisksIncomplete: true,
+		Docker:          &docker,
+		Tmux:            &tmux,
+	}
+}
+
+func TestHostOverviewToolRoundTripsLinuxFields(t *testing.T) {
+	e := newBatchEnv(t)
+	e.addDevice("linux", func(deviceID string, req proto.Request) (json.RawMessage, *proto.RPCError, bool) {
+		raw, err := json.Marshal(linuxHostOverviewFixture())
+		if err != nil {
+			panic(err)
+		}
+		return raw, nil, true
+	})
+
+	res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "host_overview", Arguments: map[string]any{"device_id": "linux"}})
+	if err != nil || res.IsError {
+		t.Fatalf("host_overview: err=%v res=%+v", err, res)
+	}
+	var got proto.HostOverviewResult
+	if err := unmarshalStructured(res.StructuredContent, &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := linuxHostOverviewFixture(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("result = %+v, want %+v", got, want)
+	}
+	if got.UptimeSeconds == nil || *got.UptimeSeconds != 0 {
+		t.Fatalf("uptime_seconds 0 was lost: %v", got.UptimeSeconds)
+	}
+}
+
+func TestHostOverviewToolOmitsFieldsTheAgentOmitted(t *testing.T) {
+	e := newBatchEnv(t)
+	e.addDevice("a", func(deviceID string, req proto.Request) (json.RawMessage, *proto.RPCError, bool) {
+		return json.RawMessage(`{"os":"windows","arch":"amd64","docker":false,"tmux":false}`), nil, true
+	})
+
+	res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "host_overview", Arguments: map[string]any{"device_id": "a"}})
+	if err != nil || res.IsError {
+		t.Fatalf("host_overview: err=%v res=%+v", err, res)
+	}
+	fields, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("structured content = %T, want an object", res.StructuredContent)
+	}
+	if len(fields) != 4 || fields["os"] != "windows" || fields["arch"] != "amd64" || fields["docker"] != false || fields["tmux"] != false {
+		t.Fatalf("structured content = %v, want exactly os, arch, docker and tmux", fields)
 	}
 }

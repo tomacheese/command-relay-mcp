@@ -19,10 +19,11 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 
 - **Git:** `git_status`, `git_diff`, `git_log` read a working tree at a supplied repository path. Status disables optional index locks; diff disables external diff and text conversion.
 - **Docker:** `docker_ps`, `docker_inspect`, `docker_logs` list containers, show selected state and image fields, or read a bounded log tail. Container logs are limited to 500 lines and at most the last seven days.
-- **systemd:** `systemd_status`, `systemd_units`, `journal_query` inspect the current user's services and unit logs. Journal reads are limited to 500 lines and the last 30 days. On a Windows Agent the same tools read the Service Control Manager (`systemd_status`, `systemd_units`) and the System and Application event logs (`journal_query`, matching events whose provider or event data names the service).
+- **systemd:** `systemd_status`, `systemd_units`, `journal_query` inspect the current user's services and unit logs. Journal reads are limited to 500 lines and the last 30 days. On a Windows Agent the same tools read the Service Control Manager (`systemd_status`, `systemd_units`) and the System, Application, Security and PowerShell Operational event logs (`journal_query`, matching events whose provider or event data names the service).
+- **Scheduled tasks (Windows only):** `scheduled_tasks` lists Task Scheduler tasks through the Task Scheduler COM API. `stdout` is JSON with, per task, `name`, `path`, `state` (`unknown`, `disabled`, `queued`, `ready`, `running`), `enabled`, `last_run_time`, `next_run_time` (RFC3339 UTC, `null` when the task never ran or has no next run), `last_result` and `last_result_hex`. `limit` is 1 to 1000 (default 500) and tasks are sorted by path. Only metadata is returned, never task actions or command lines. The Agent sees only the tasks its account may read, so a SYSTEM Agent sees more than a standard-user Agent: `visible_count` is the number of tasks seen, `unreadable_folders` and `unreadable_tasks` count what could not be read, and tasks hidden by ACLs are not counted because the API gives no total. Other Agents return an unsupported error.
 - **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. `tmux_panes` lists each pane's ID, window name, current command, current working directory, and a trailing dead flag (`0` for a live pane, `1` for a pane whose program has exited under `remain-on-exit`). They return an unsupported error on a Windows Agent.
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
-- **Host:** `host_overview` returns a one-call health snapshot of a device; see [Host overview](#host-overview).
+- **Host:** `host_overview` returns a device's OS, hostname, uptime, load average, physical memory, local disk space and Docker/tmux availability in one call (see [Host overview](#host-overview)).
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
@@ -31,8 +32,23 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 `docker_logs`, `journal_query`, and `tmux_capture` return the newest lines by default. To read more than one page, set `order` to `oldest` for the first page, then pass the previous result's `next_cursor` as `cursor` until `has_more` is false. `order` is `newest` or `oldest`, and a cursor always reads forward from the line after the last one returned. Cursors are opaque and specific to the tool that issued them.
 
 - `docker_logs`: the page size is `tail`. Forward pages merge stdout and stderr into one timestamp-ordered stream in `stdout`.
-- `journal_query`: the page size is `lines`. A page cut short by the output limit has no `next_cursor`; repeat the request with fewer `lines`. A Windows Agent rejects `cursor` and `order: oldest` as unsupported.
+- `journal_query`: the page size is `lines`. A page cut short by the output limit has no `next_cursor`; repeat the request with fewer `lines`. On a Windows Agent `unit` is optional, `level` takes a journald priority name (`emerg`, `alert`, `crit`, `err`, `warning`, `notice`, `info`, `debug`) and returns that priority or more severe, and `channel` selects `System`, `Application`, `Security` or `Microsoft-Windows-PowerShell/Operational` (default: System and Application merged). Repeat the same `unit`, `level` and `channel` on every page: a Windows cursor records a position per channel and is rejected if the channels differ. A channel the Agent account cannot read, such as `Security` for a standard user, returns `permission_denied` naming the channel. A Linux Agent requires `unit` and returns `unsupported` for `level` and `channel`.
 - `tmux_capture`: the page size is `lines`, and `has_more` is exact. Cursors are row indexes counted from the oldest retained history row, so they shift if tmux evicts or clears history between calls, and a wrapped line that straddles a page boundary appears as two partial lines. A `next_cursor` from the default newest mode points after the whole visible area, so it can skip rows written later into a pane that is not yet full; start with `order: oldest` to read without gaps.
+
+### Host overview
+
+`host_overview` takes only `device_id` and replaces several separate `command_exec` reads. It is implemented for Linux and Windows Agents; any other Agent returns an unsupported error, and an Agent that predates the tool answers `invalid_request: unknown method: host.overview`. It reads the OS directly and never runs `df`, `free`, `uptime` or any other command (`/proc`, `/etc/os-release` and `statfs` on Linux; Win32 calls on Windows, with no elevation, so the result is the same for a service running as SYSTEM and for a standard user) and returns:
+
+- `os`, `arch`, `hostname`: the Agent's `GOOS` and `GOARCH` and its host name.
+- `os_name`, `os_version`: on Windows, for example `Windows 11` and `10.0.26200`; the name is derived from the build number and product type (build 22000 or later is Windows 11; a server edition is `Windows Server`), because the registry `ProductName` still says Windows 10 on Windows 11. On Linux they are `NAME` and `VERSION_ID` from `/etc/os-release`, for example `Ubuntu` and `24.04`; a rolling distribution has no `VERSION_ID`, so `os_version` is omitted there.
+- `uptime_seconds`: on Linux from `/proc/uptime`. On Windows from `GetTickCount64`, which includes time spent asleep or hibernating, and with Fast Startup a shutdown does not reset it; only a restart does.
+- `load_average` (`one`, `five`, `fifteen`): Linux only; Windows has no load average.
+- `memory`: `total_bytes` and `available_bytes` of physical memory (`MemTotal` and `MemAvailable` on Linux).
+- `disks`: one entry per local volume with `path`, `fs_type` (Linux only), `total_bytes` and `free_bytes`. `free_bytes` is the space available to the Agent's user, the figure `df` shows as `Avail`, which a disk quota can make smaller than the volume's free space. On Windows there is one entry per lettered fixed drive (for example `C:\`); network and removable drives are skipped, because a network drive can block on an unresponsive server. On Linux `path` is the mount point: kernel pseudo filesystems and `squashfs` images are left out and bind mounts of one device appear once, but `tmpfs` and `overlay` are included, so filter on `fs_type` if you do not want them.
+- `disks_incomplete`: `true` when a Linux mount did not answer within 5 seconds (typically a dead network share) and is missing from `disks`; the other fields are still returned. A mount whose earlier probe is still stuck is not probed again, so repeated calls do not pile up blocked probes.
+- `docker`, `tmux`: whether the executables are on the Agent's `PATH`, checked on every call (`tmux` is always `false` on Windows).
+
+A field the Agent cannot provide is omitted, not zero-filled, so a missing `load_average` means "unknown" and `uptime_seconds: 0` means a host that has just booted. The tool is read-only, so `batch_call` accepts it as a fan-out. Like the other read-only tools it is not an access-control boundary: the hostname and mount points it returns are also readable through `command_exec`.
 
 ## Filesystem tools
 
@@ -42,7 +58,7 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 
 ### Large file transfers
 
-The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carry a large file. `file_upload` and snapshot reads move a file of any size in bounded chunks, verify it with SHA-256, and can be resumed. They need an Agent that supports them: an older Agent answers `file_upload` with `invalid_request: unknown method: file.upload` and returns no `chunk_sha256` or `snapshot_id`.
+The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carry a large file. `file_upload`, `file_download` and snapshot reads move a file of any size in bounded chunks, verify it with SHA-256, and can be resumed. They need an Agent that supports them: an older Agent answers `file_upload` with `invalid_request: unknown method: file.upload` and returns no `chunk_sha256` or `snapshot_id`.
 
 **Upload.** Choose a unique `upload_id` (1 to 64 characters of `A-Z a-z 0-9 _ -`) and send each chunk of at most 2 MiB with `file_upload`, giving its `offset` (0 first, then the previous offset plus the chunk length). The result's `received` is the next offset and `chunk_sha256` the digest of the chunk sent; an optional `expected_chunk_sha256` rejects a corrupted chunk with `checksum_mismatch`. The chunks accumulate in a temporary file `.<name>.upload-<upload_id>` next to `path`; the destination is not touched until a call with `commit: true` (on the last chunk, or on an empty chunk after it) renames the file into place. `expected_sha256` on the commit call verifies the whole file, and a mismatch fails with `checksum_mismatch` and leaves the destination unchanged. The committed file keeps an existing target's permission bits, and a symlinked destination is followed; a destination that exists but is not a regular file is rejected.
 
@@ -57,6 +73,13 @@ The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carr
 - The snapshot holds the file open, so replacing the file with an atomic `file_write` or a rename does not disturb a Linux transfer. A change made in place is detected by comparing size and modification time and fails with `snapshot_changed`; a change that preserves both is not detected, so check the final `sha256` when it matters.
 - A snapshot that is idle for 5 minutes, already finished, or lost to an Agent restart fails with `snapshot_expired`; start a new one and compare `sha256`. An Agent holds at most 16 snapshots.
 - On a Windows Agent an open snapshot blocks `file_write` (truncate mode), `file_move` and `file_delete` of that file until the snapshot ends.
+
+**`file_download`.** The symmetric counterpart of `file_upload`, built on the same snapshots. Call it with only `path` to start: the Agent pins the file and returns `download_id`, `size`, `mtime` and the whole-file `sha256` (this reads the whole file once to hash it, so it takes time proportional to the size). Then call it with `path`, `download_id` and `offset` (0 first, then the previous offset plus `chunk.length`); `max_bytes` (1 to 2097152, default 2 MiB) sets the chunk size. Each result has a `chunk` with `offset`, `length`, `encoding`, `content_base64`, `chunk_sha256` and `has_more`. The chunk with `has_more: false` ends the download; compare the SHA-256 of the bytes you assembled with the `sha256` from the start call.
+
+- `encoding: "gzip"` compresses a chunk before base64, which helps text such as logs. Always read `chunk.encoding`: a chunk that does not get smaller is returned as `identity`. `length` and `chunk_sha256` always describe the decoded bytes.
+- A chunk call can be repeated at any offset while the snapshot is open, so an interrupted transfer resumes by repeating the call. After `snapshot_expired` (idle for 5 minutes, Agent restart, or the download already finished), start again and continue from your offset only if `size`, `mtime` and `sha256` equal those of the first start; otherwise begin from offset 0.
+- Change detection, the 16-snapshot limit, the 5 minute idle expiry and the Windows blocking behavior are the same as for snapshot reads, and snapshots are shared between `file_read` and `file_download`. A file modified in place fails with `snapshot_changed`; because that check compares only size and modification time, the final `sha256` comparison is the authoritative one.
+- An older Agent answers `file_download` with `invalid_request: unknown method: file.download`.
 
 ### Search tools
 
@@ -78,18 +101,6 @@ The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carr
 | Order of results | Directory walk order (lexical per directory) | Ascending path (`--sort path`); not guaranteed to equal the built-in order |
 
 Choose `builtin` when the answer must not depend on ignore or hidden-file rules or the scan cap must be strict, and `auto` or `ripgrep` for speed on large trees. The Agent runs the first `rg` on its `PATH` with a fixed argument vector (the caller cannot add flags), the same trust assumption as the `git`, `docker` and `tmux` read-only tools.
-
-### Host overview
-
-`host_overview` takes only a `device_id` and returns the host facts an inventory or health check usually collects with several `command_exec` calls. It is read-only (so `batch_call` fan-out accepts it) and reads the operating system directly (`/proc` and `statfs` on Linux, Win32 calls on Windows); it never runs `df`, `free`, `uptime` or any other command. An older Agent answers it with `invalid_request: unknown method: host.overview`.
-
-- `os`, `arch`, `hostname`, `docker` and `tmux`: the Go `GOOS` and `GOARCH` values, the host name, and whether `docker` and `tmux` are on the Agent's `PATH` (`tmux` is always `false` on Windows). `docker` and `tmux` are checked on every call.
-- `uptime_seconds`, `load_average` (`one`, `five`, `fifteen`) and `memory` (`total_bytes`, `available_bytes`): Linux reports all of them; Windows has no load average, so `load_average` is omitted there.
-- `filesystems`: one entry per mounted storage filesystem with `mount_point`, `fs_type`, `total_bytes` and `free_bytes`, sorted by `mount_point`. `free_bytes` is the space available to an unprivileged user, the figure `df` shows as `Avail`. On Linux, kernel pseudo filesystems and `squashfs` images are left out and bind mounts of one device appear once, but `tmpfs` and `overlay` are included, so filter on `fs_type` if you do not want them. On Windows, only fixed drives are listed.
-- A value the platform cannot provide is omitted, never zero-filled, so a missing `load_average` means "unknown" and `uptime_seconds: 0` means a host that has just booted.
-- Filesystem probing is bounded to 5 seconds. A mount that does not answer in time (typically a dead network share) is left out and `filesystems_incomplete` is `true`; the other fields are still returned. A mount whose earlier probe is still stuck is not probed again.
-
-Like the other read-only tools it is not an access-control boundary: the hostname and mount points it returns are also readable through `command_exec`.
 
 ## tmux input tools
 
@@ -165,8 +176,21 @@ The result also has a `gateway` object describing the Gateway itself: `version`,
 - `version_skew` is `true` on a connected device whose `agent_version` differs from `gateway.version`, ignoring one leading `v`. It is omitted otherwise: for an offline device, for an Agent that reports no version, and always when the Gateway is an unreleased build (`gateway.version` is `dev`).
 - `capabilities.sandbox` is `{"supported": true}` when `command_read` works on that device, or `{"supported": false, "reason": "..."}` when it does not and the Agent knows why.
 - `capabilities.docker` and `capabilities.tmux` report whether the binary is on the Agent's `PATH`. They are omitted when the Agent does not report them (older Agents), so an omitted value means unknown, not unavailable.
+- `capabilities.tools` maps a tool name to `{"supported": true}` or `{"supported": false, "reason": "..."}`, so you can see which tools will work on a device without calling them. `reason` explains an unsupported tool, and on a supported one it describes a limit (for example paging in `journal_query` on Windows). Only tools whose support depends on the device are listed; a tool that is not listed has no known device-specific restriction. The whole `tools` object is omitted when the Agent does not report it (older Agents), so an omitted object means unknown, not unsupported. Like the other capabilities it is determined when the Agent starts, so installing or removing a binary later is not reflected until the Agent restarts, and the per-call check always decides.
 - `update` is the Agent's auto-update status (see [Auto-update status](#auto-update-status)); it is always present.
 - For an offline device, `capabilities`, `agent_version` and `update` come from its last report and may be stale.
+
+The Agent reports these tools in `capabilities.tools`:
+
+| Tools | Supported when |
+|---|---|
+| `command_read` | The sandbox works (the reason is the sandbox's, as in `capabilities.sandbox`) |
+| `git_status`, `git_diff`, `git_log` | `git` is on the Agent's `PATH` |
+| `docker_ps`, `docker_inspect`, `docker_logs` | `docker` is on the Agent's `PATH` |
+| `tmux_sessions`, `tmux_panes`, `tmux_capture`, `tmux_wait`, `tmux_send`, `tmux_new_session`, `tmux_kill_session` | `tmux` is on the Agent's `PATH`; never on Windows |
+| `systemd_status`, `systemd_units` | `systemctl` is on the Agent's `PATH`; always on Windows (Service Control Manager) |
+| `journal_query` | `journalctl` is on the Agent's `PATH`; always on Windows (Event Log), where `cursor` and `order` oldest are not supported |
+| `device_update_check` | Auto-update is enabled on the Agent |
 
 By default the list of known devices lives in memory, so a Gateway restart forgets offline devices. Set `DEVICE_REGISTRY_PATH` to a file path to keep it across restarts; in Docker, mount a volume for that path:
 

@@ -1,10 +1,11 @@
 package e2e
 
 import (
+	"os"
 	"os/exec"
 	"testing"
 
-	"command-relay-mcp/agent"
+	"command-relay-mcp/internal/proto"
 )
 
 // TestE2E_HostOverview drives host_overview end to end over MCP against a
@@ -12,27 +13,31 @@ import (
 func TestE2E_HostOverview(t *testing.T) {
 	h := newHarness(t)
 
-	var out agent.HostOverviewResult
+	var out proto.HostOverviewResult
 	h.callTool(t, "host_overview", map[string]any{"device_id": "e2e-device"}, &out)
 
-	if out.OS != "linux" || out.Arch == "" || out.Hostname == "" {
-		t.Errorf("os/arch/hostname = %q/%q/%q, want linux, a non-empty arch and a non-empty hostname", out.OS, out.Arch, out.Hostname)
+	wantHostname, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("os.Hostname: %v", err)
 	}
-	if out.UptimeSeconds == nil || *out.UptimeSeconds <= 0 {
+	if out.OS != "linux" || out.Arch == "" || out.Hostname != wantHostname {
+		t.Errorf("os/arch/hostname = %q/%q/%q, want linux, a non-empty arch and %q", out.OS, out.Arch, out.Hostname, wantHostname)
+	}
+	if out.UptimeSeconds == nil || *out.UptimeSeconds == 0 {
 		t.Errorf("uptime_seconds = %v, want a positive value", out.UptimeSeconds)
 	}
 	if out.LoadAverage == nil {
 		t.Error("load_average is missing")
 	}
-	if out.Memory == nil || out.Memory.TotalBytes == 0 || out.Memory.AvailableBytes == nil {
-		t.Errorf("memory = %+v, want total_bytes and available_bytes", out.Memory)
+	if out.Memory == nil || out.Memory.TotalBytes == 0 || out.Memory.AvailableBytes > out.Memory.TotalBytes {
+		t.Errorf("memory = %+v, want a non-zero total and available <= total", out.Memory)
 	}
-	if len(out.Filesystems) == 0 {
-		t.Fatal("filesystems is empty, want at least one")
+	if len(out.Disks) == 0 {
+		t.Fatal("disks is empty, want at least one")
 	}
-	for _, fs := range out.Filesystems {
-		if fs.MountPoint == "" || fs.FSType == "" || fs.TotalBytes == 0 || fs.FreeBytes > fs.TotalBytes {
-			t.Errorf("implausible filesystem %+v", fs)
+	for _, d := range out.Disks {
+		if d.Path == "" || d.FSType == "" || d.TotalBytes == 0 || d.FreeBytes > d.TotalBytes {
+			t.Errorf("implausible disk %+v", d)
 		}
 	}
 

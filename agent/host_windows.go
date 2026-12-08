@@ -1,16 +1,20 @@
-//go:build windows
-
 package agent
 
 import (
-	"time"
+	"fmt"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"command-relay-mcp/internal/proto"
 )
 
-// x/sys/windows has no GlobalMemoryStatusEx wrapper.
-var procGlobalMemoryStatusEx = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
+var (
+	kernel32                 = windows.NewLazySystemDLL("kernel32.dll")
+	procGetTickCount64       = kernel32.NewProc("GetTickCount64")
+	procGlobalMemoryStatusEx = kernel32.NewProc("GlobalMemoryStatusEx")
+)
 
 type memoryStatusEx struct {
 	Length               uint32
@@ -24,64 +28,60 @@ type memoryStatusEx struct {
 	AvailExtendedVirtual uint64
 }
 
-// collectHost fills the Windows values. There is no load average on Windows,
-// and a source that fails leaves its field unset.
-func collectHost(res *HostOverviewResult) {
-	uptime := int64(windows.DurationSinceBoot() / time.Second)
-	res.UptimeSeconds = &uptime
-
-	if mem, ok := windowsMemory(); ok {
-		res.Memory = &mem
+// platformHostOverview needs no elevation: every call below works for a
+// standard user and for LocalSystem.
+func platformHostOverview() (proto.HostOverviewResult, *proto.RPCError) {
+	version := windows.RtlGetVersion()
+	uptime := uptimeSeconds(tickCount64())
+	result := proto.HostOverviewResult{
+		OS:            runtime.GOOS,
+		Arch:          runtime.GOARCH,
+		OSName:        windowsOSName(version.BuildNumber, version.ProductType),
+		OSVersion:     fmt.Sprintf("%d.%d.%d", version.MajorVersion, version.MinorVersion, version.BuildNumber),
+		UptimeSeconds: &uptime,
+		Disks:         fixedDisks(),
 	}
-	res.Filesystems, res.FilesystemsIncomplete = collectFilesystems(windowsFixedDrives(), statWindowsVolume)
+	if memory, ok := physicalMemory(); ok {
+		result.Memory = &memory
+	}
+	return result, nil
 }
 
-func windowsMemory() (HostMemory, bool) {
+func tickCount64() uint64 {
+	milliseconds, _, _ := procGetTickCount64.Call()
+	return uint64(milliseconds)
+}
+
+func physicalMemory() (proto.HostMemory, bool) {
 	status := memoryStatusEx{Length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
-	if r, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status))); r == 0 || status.TotalPhys == 0 {
-		return HostMemory{}, false
+	if ret, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status))); ret == 0 {
+		return proto.HostMemory{}, false
 	}
-	available := status.AvailPhys
-	return HostMemory{TotalBytes: status.TotalPhys, AvailableBytes: &available}, true
+	return proto.HostMemory{TotalBytes: status.TotalPhys, AvailableBytes: status.AvailPhys}, true
 }
 
-// windowsFixedDrives lists the drive roots (such as C:\) of fixed disks.
-// Removable, optical and network drives are left out.
-func windowsFixedDrives() []mountEntry {
+// fixedDisks lists the lettered fixed drives only: a network drive can block
+// on an unresponsive server.
+func fixedDisks() []proto.HostDisk {
 	mask, err := windows.GetLogicalDrives()
 	if err != nil {
 		return nil
 	}
-	var drives []mountEntry
+	var disks []proto.HostDisk
 	for i := 0; i < 26; i++ {
-		if mask&(1<<uint(i)) == 0 {
+		if mask&(1<<i) == 0 {
 			continue
 		}
 		root := string(rune('A'+i)) + `:\`
-		p, err := windows.UTF16PtrFromString(root)
-		if err != nil || windows.GetDriveType(p) != windows.DRIVE_FIXED {
+		rootPtr, err := windows.UTF16PtrFromString(root)
+		if err != nil || !isFixedDrive(windows.GetDriveType(rootPtr)) {
 			continue
 		}
-		drives = append(drives, mountEntry{Device: root, MountPoint: root})
+		var free, total uint64
+		if err := windows.GetDiskFreeSpaceEx(rootPtr, &free, &total, nil); err != nil {
+			continue
+		}
+		disks = append(disks, proto.HostDisk{Path: root, TotalBytes: total, FreeBytes: free})
 	}
-	return drives
-}
-
-// statWindowsVolume reads capacity and filesystem name in one probe so that
-// both calls run under the filesystem deadline.
-func statWindowsVolume(root string) (fsStat, error) {
-	p, err := windows.UTF16PtrFromString(root)
-	if err != nil {
-		return fsStat{}, err
-	}
-	var free, total, totalFree uint64
-	if err := windows.GetDiskFreeSpaceEx(p, &free, &total, &totalFree); err != nil {
-		return fsStat{}, err
-	}
-	st := fsStat{Total: total, Free: free}
-	name := make([]uint16, windows.MAX_PATH+1)
-	if err := windows.GetVolumeInformation(p, nil, 0, nil, nil, nil, &name[0], uint32(len(name))); err == nil {
-		st.FSType = windows.UTF16ToString(name)
-	}
-	return st, nil
+	return disks
 }

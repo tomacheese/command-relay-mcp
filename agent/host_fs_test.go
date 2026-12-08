@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"command-relay-mcp/internal/proto"
 )
 
 func lowerHostFSTimeout(t *testing.T) {
@@ -42,9 +44,9 @@ func TestCollectFilesystemsReturnsSortedResultsWithFSTypeOverride(t *testing.T) 
 		return fsStat{Total: 200, Free: 50}, nil
 	}
 	got, incomplete := collectFilesystems(entries, stat)
-	want := []HostFilesystem{
-		{MountPoint: "/fs-sorted/a", FSType: "NTFS", TotalBytes: 100, FreeBytes: 40},
-		{MountPoint: "/fs-sorted/b", FSType: "ext4", TotalBytes: 200, FreeBytes: 50},
+	want := []proto.HostDisk{
+		{Path: "/fs-sorted/a", FSType: "NTFS", TotalBytes: 100, FreeBytes: 40},
+		{Path: "/fs-sorted/b", FSType: "ext4", TotalBytes: 200, FreeBytes: 50},
 	}
 	if incomplete || !reflect.DeepEqual(got, want) {
 		t.Fatalf("collectFilesystems = %+v incomplete=%v, want %+v incomplete=false", got, incomplete, want)
@@ -67,7 +69,7 @@ func TestCollectFilesystemsDropsErrorsAndZeroCapacityWithoutIncomplete(t *testin
 		return fsStat{Total: 10, Free: 5}, nil
 	}
 	got, incomplete := collectFilesystems(entries, stat)
-	want := []HostFilesystem{{MountPoint: "/fs-drop/ok", FSType: "ext4", TotalBytes: 10, FreeBytes: 5}}
+	want := []proto.HostDisk{{Path: "/fs-drop/ok", FSType: "ext4", TotalBytes: 10, FreeBytes: 5}}
 	if incomplete || !reflect.DeepEqual(got, want) {
 		t.Fatalf("collectFilesystems = %+v incomplete=%v, want %+v incomplete=false", got, incomplete, want)
 	}
@@ -89,7 +91,7 @@ func TestCollectFilesystemsBlockedMountDoesNotHoldBackOthersOrPileUp(t *testing.
 		{Device: "3:1", MountPoint: "/fs-block/dead", FSType: "nfs"},
 		{Device: "3:2", MountPoint: "/fs-block/live", FSType: "ext4"},
 	}
-	liveOnly := []HostFilesystem{{MountPoint: "/fs-block/live", FSType: "ext4", TotalBytes: 10, FreeBytes: 5}}
+	liveOnly := []proto.HostDisk{{Path: "/fs-block/live", FSType: "ext4", TotalBytes: 10, FreeBytes: 5}}
 
 	start := time.Now()
 	got, incomplete := collectFilesystems(entries, stat)

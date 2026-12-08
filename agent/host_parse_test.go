@@ -3,6 +3,8 @@ package agent
 import (
 	"reflect"
 	"testing"
+
+	"command-relay-mcp/internal/proto"
 )
 
 func TestParseUptime(t *testing.T) {
@@ -19,7 +21,7 @@ func TestParseUptime(t *testing.T) {
 
 func TestParseLoadAvg(t *testing.T) {
 	got, err := parseLoadAvg("0.52 0.58 0.59 1/467 12345\n")
-	want := HostLoadAverage{One: 0.52, Five: 0.58, Fifteen: 0.59}
+	want := proto.HostLoadAverage{One: 0.52, Five: 0.58, Fifteen: 0.59}
 	if err != nil || got != want {
 		t.Fatalf("parseLoadAvg = %+v, %v; want %+v, nil", got, err, want)
 	}
@@ -35,21 +37,35 @@ func TestParseMemInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.TotalBytes != 16777216 || got.AvailableBytes == nil || *got.AvailableBytes != 8388608 {
-		t.Fatalf("parseMemInfo = %+v (available %v), want total 16777216 and available 8388608", got, got.AvailableBytes)
+	if want := (proto.HostMemory{TotalBytes: 16777216, AvailableBytes: 8388608}); got != want {
+		t.Fatalf("parseMemInfo = %+v, want %+v", got, want)
 	}
 
-	got, err = parseMemInfo("MemTotal:       16384 kB\nMemFree:         1000 kB\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.TotalBytes != 16777216 || got.AvailableBytes != nil {
-		t.Fatalf("without MemAvailable = %+v, want total 16777216 and nil available", got)
-	}
-
-	for _, bad := range []string{"", "MemFree: 1 kB\n", "MemTotal: abc kB\n", "MemTotal: 5\n", "MemTotal: 5 MB\n"} {
+	for _, bad := range []string{
+		"", "MemFree: 1 kB\n", "MemTotal: abc kB\nMemAvailable: 1 kB\n", "MemTotal: 5\nMemAvailable: 1 kB\n", "MemTotal: 5 MB\nMemAvailable: 1 kB\n",
+		"MemTotal:       16384 kB\nMemFree:         1000 kB\n", "MemAvailable: 1 kB\n",
+	} {
 		if _, err := parseMemInfo(bad); err == nil {
 			t.Errorf("parseMemInfo(%q) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestParseOSRelease(t *testing.T) {
+	for name, tc := range map[string]struct{ data, wantName, wantVersion string }{
+		"quoted":         {"PRETTY_NAME=\"Ubuntu 24.04 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\n", "Ubuntu", "24.04"},
+		"unquoted":       {"NAME=Debian\nVERSION_ID=12\n", "Debian", "12"},
+		"single quoted":  {"NAME='Alpine Linux'\nVERSION_ID='3.20.3'\n", "Alpine Linux", "3.20.3"},
+		"rolling":        {"NAME=\"Arch Linux\"\nID=arch\n", "Arch Linux", ""},
+		"empty":          {"", "", ""},
+		"comments only":  {"# comment\n\n", "", ""},
+		"similar key":    {"ID_LIKE=debian\nVERSION_ID_X=1\nNAME=\"X\"\n", "X", ""},
+		"crlf trimmed":   {"NAME=\"Ubuntu\"\r\nVERSION_ID=\"24.04\"\r\n", "Ubuntu", "24.04"},
+		"unbalanced key": {"NAME=\"Ubuntu\nVERSION_ID=1\n", "\"Ubuntu", "1"},
+	} {
+		gotName, gotVersion := parseOSRelease(tc.data)
+		if gotName != tc.wantName || gotVersion != tc.wantVersion {
+			t.Errorf("%s: parseOSRelease = %q, %q; want %q, %q", name, gotName, gotVersion, tc.wantName, tc.wantVersion)
 		}
 	}
 }
