@@ -131,7 +131,40 @@ func deviceCall(ctx context.Context, reg *Registry, deviceID, method string, par
 // by the Agent's own per-call capability check (e.g.
 // CommandHandlers.Read returning ErrUnsupported when sandboxMgr is
 // nil), not by the Gateway declining to register or route the tool.
-func NewMCPServer(reg *Registry) *mcp.Server {
+func NewMCPServer(reg *Registry, opts ...ServerOption) *mcp.Server {
+	var o serverOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.audit == nil {
+		o.audit = &AuditLog{}
+	}
+
+	// batch_call dispatches to a second server without the audit middleware
+	// and without batch_call: a client cannot name itself out of the audit,
+	// and batch_call writes one record per expanded call itself.
+	dispatch := newToolServer(reg)
+	server := newToolServer(reg)
+	registerBatchTool(server, dispatch, reg, o.audit)
+	server.AddReceivingMiddleware(auditMiddleware(o.audit))
+	return server
+}
+
+// ServerOption configures NewMCPServer.
+type ServerOption func(*serverOptions)
+
+type serverOptions struct {
+	audit *AuditLog
+}
+
+// WithAuditLog sets where tool-call audit records go. Without it they go to
+// the standard log.
+func WithAuditLog(a *AuditLog) ServerOption {
+	return func(o *serverOptions) { o.audit = a }
+}
+
+// newToolServer registers every tool except batch_call.
+func newToolServer(reg *Registry) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "command-relay-mcp", Version: version.Version}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them). It also shows the Agent's auto-update status in update: state (up_to_date, pending, failed, disabled, or unknown for an Agent that does not report it), latest_version, last_checked_at, and last_error when state is failed. Capabilities and update status of an offline device come from its last connection and may be stale. The result also has a gateway object with the Gateway's own version, started_at, uptime_seconds, connected_devices and known_devices. A connected device whose Agent version differs from the Gateway version has version_skew=true (omitted otherwise, and never reported by a development Gateway)."},
@@ -172,7 +205,6 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerTmuxTools(server, reg)
 	registerWaitTools(server, reg)
 	registerUpdateTools(server, reg)
-	registerBatchTool(server, reg)
 
 	return server
 }
@@ -181,8 +213,8 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 // bearer-token verification were both removed to unblock a client whose
 // connector setup failed against them. Re-add a verifier before this
 // runs on anything but a trusted network.
-func NewMCPHTTPHandlerNoAuth(reg *Registry) http.Handler {
-	server := NewMCPServer(reg)
+func NewMCPHTTPHandlerNoAuth(reg *Registry, serverOpts ...ServerOption) http.Handler {
+	server := NewMCPServer(reg, serverOpts...)
 	// JSONResponse: without this, every /mcp response streams as SSE,
 	// and ChatGPT's tunnel-client discovery probe treats that as invalid.
 	//
@@ -203,9 +235,9 @@ func NewMCPHTTPHandlerNoAuth(reg *Registry) http.Handler {
 // unrelated path (e.g. OAuth discovery) gets a plain 404 instead of
 // the handler's own 400 — some clients misread that as a discovery
 // failure.
-func NewMCPMux(reg *Registry) http.Handler {
+func NewMCPMux(reg *Registry, opts ...ServerOption) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", NewMCPHTTPHandlerNoAuth(reg))
+	mux.Handle("/mcp", NewMCPHTTPHandlerNoAuth(reg, opts...))
 	return mux
 }
 

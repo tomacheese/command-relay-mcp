@@ -167,6 +167,23 @@ docker run -p 8080:8080 -p 8081:8081 \
 
 The file holds device metadata only, never `AGENT_SHARED_SECRET` or any device secret. The Gateway refuses to start if the file exists but cannot be parsed, or if its directory is not writable. Because `/mcp` has no authentication, anyone who can reach it can also see offline devices and Agent versions.
 
+#### Audit log
+
+The Gateway writes one audit record per tool call, so a change on a device can be traced to the call that made it. A `batch_call` produces one record per expanded call instead of one for the batch; the batch itself is recorded only when it fails as a whole (for example an empty `calls` list).
+
+By default the records go to the Gateway's standard log as `gateway: audit: <json>` lines, so the usual Docker log flow collects them. Set `AUDIT_LOG_PATH` to append them to a file instead (one JSON object per line, created with mode 0600); in Docker, mount a volume for that path. The Gateway refuses to start if the file cannot be opened. Rotation and retention are up to you, for example logrotate or Docker log options.
+
+```json
+{"time":"2026-12-08T11:04:27.229513785Z","client":"claude-code","tool":"command_exec","device_id":"pine","duration_ms":412,"outcome":"success","command":"systemctl status nginx"}
+```
+
+- `time` is RFC 3339 UTC with nanoseconds, taken when the call started. `duration_ms` is the time to the result.
+- `client` is the client name the caller reports, else its HTTP `User-Agent`, else `unknown`. The Gateway runs stateless, so there is no handshake to read it from and a client can report any name; treat it as a label, not an identity.
+- `outcome` is `success` or `error`. `error_code` is set on an error: an Agent error code such as `device_offline` or `timeout`, `invalid_request` for bad arguments, `tool_error` for any other tool failure, or `protocol_error` for a failure at the MCP level such as an unknown tool.
+- `command` (cut to 512 bytes, with `command_truncated` set when it was) appears for `command_exec`, `command_read` and `process_start`. `path` (cut to 1024 bytes) appears for the file tools, `directory_create` and, as the search root, `file_search` and `content_grep`; `file_move` also has `dest_path`. The tmux tools record `pane_id` or `session`.
+
+Only the fields above are ever recorded. Environment values, file contents, upload and write payloads, `process_write` data, `tmux_send` text and `content_grep` patterns are not. That leaves one gap: typing into a pane with `tmux_send` is equivalent to `command_exec`, but only the pane ID is recorded. A command string is recorded as the caller wrote it, so a secret typed inline into a command ends up in the log; keep secrets out of command lines. A failed audit write never fails a tool call: the Gateway logs `gateway: audit: write failed` and the call goes on. The write is synchronous, so a stalled destination slows calls.
+
 #### Auto-update status
 
 Each `devices_list` entry has an `update` object, so you can tell whether an Agent is waiting for its next check or stuck on a failed update without reading logs on the device. The Agent reports it when it connects and again after every state change.
