@@ -123,6 +123,8 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 		return detectDockerTmux(runtime.GOOS, exec.LookPath)
 	})
 
+	networkHandlers := agent.NewNetworkHandlers()
+
 	d := agent.NewDispatcher()
 	d.Handle(proto.MethodExecutionList, execHandlers.List)
 	d.Handle(proto.MethodExecutionGet, execHandlers.Get)
@@ -142,6 +144,10 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodDevicePing, agent.Ping)
 	d.Handle(proto.MethodUpdateCheck, updateHandlers.Check)
 	d.Handle(proto.MethodHostOverview, hostHandlers.Overview)
+	d.Handle(proto.MethodNetworkDNSLookup, networkHandlers.DNSLookup)
+	d.Handle(proto.MethodNetworkTCPProbe, networkHandlers.TCPProbe)
+	d.Handle(proto.MethodNetworkHTTPProbe, networkHandlers.HTTPProbe)
+	d.Handle(proto.MethodNetworkListeningPorts, networkHandlers.ListeningPorts)
 	d.Handle(proto.MethodFileRead, fileHandlers.Read)
 	d.Handle(proto.MethodFileStat, fileHandlers.Stat)
 	d.Handle(proto.MethodFileList, fileHandlers.List)
