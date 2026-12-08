@@ -143,6 +143,8 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodFileMove, fileHandlers.Move)
 	d.Handle(proto.MethodFileDelete, fileHandlers.Delete)
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
+	d.Handle(proto.MethodFileSearch, fileHandlers.Search)
+	d.Handle(proto.MethodContentGrep, fileHandlers.Grep)
 
 	caps := buildCapabilities(sandboxSupported, sandboxReason, exec.LookPath)
 	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater)

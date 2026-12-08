@@ -132,6 +132,7 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerProcessTools(server, reg)
 	registerExecutionTools(server, reg)
 	registerFilesystemTools(server, reg)
+	registerSearchTools(server, reg)
 	registerReadQueryTools(server, reg)
 	registerTmuxTools(server, reg)
 	registerUpdateTools(server, reg)

@@ -184,3 +184,11 @@ func TestUpdateStatusSanitized(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchMethodsAreNotMutating(t *testing.T) {
+	for _, method := range []string{MethodFileSearch, MethodContentGrep} {
+		if IsMutatingMethod(method) {
+			t.Errorf("IsMutatingMethod(%q) = true, want false", method)
+		}
+	}
+}
