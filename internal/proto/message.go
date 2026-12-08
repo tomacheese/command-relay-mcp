@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/json"
+	"sort"
 	"time"
 	"unicode/utf8"
 )
@@ -133,6 +134,53 @@ type Capabilities struct {
 	// SandboxUnavailableReason is set only when CommandRead is false and
 	// the Agent knows why.
 	SandboxUnavailableReason string `json:"sandbox_unavailable_reason,omitempty"`
+	// Tools covers only the MCP tools whose support depends on the device,
+	// keyed by tool name. A reporting Agent always includes command_read, so
+	// a nil map means the Agent predates this field.
+	Tools map[string]ToolSupport `json:"tools,omitempty"`
+}
+
+// ToolSupport says whether one MCP tool works on a device. Reason explains
+// an unsupported tool, and may also describe a limit of a supported one.
+type ToolSupport struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+const (
+	// MaxToolEntries bounds Capabilities.Tools after Sanitized.
+	MaxToolEntries = 64
+	// MaxToolNameBytes bounds a Capabilities.Tools key after Sanitized.
+	MaxToolNameBytes = 64
+)
+
+// Sanitized returns c with Tools bounded for storage and output: empty and
+// over-long keys are dropped, only the first MaxToolEntries keys in sorted
+// order are kept, and each Reason is cut to MaxUpdateTextBytes. The receiver's
+// map is not modified because the hello's Capabilities is shared.
+func (c Capabilities) Sanitized() Capabilities {
+	keys := make([]string, 0, len(c.Tools))
+	for k := range c.Tools {
+		if k != "" && len(k) <= MaxToolNameBytes {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > MaxToolEntries {
+		keys = keys[:MaxToolEntries]
+	}
+	if len(keys) == 0 {
+		c.Tools = nil
+		return c
+	}
+	clean := make(map[string]ToolSupport, len(keys))
+	for _, k := range keys {
+		t := c.Tools[k]
+		t.Reason = truncateUTF8(t.Reason, MaxUpdateTextBytes)
+		clean[k] = t
+	}
+	c.Tools = clean
+	return c
 }
 
 // Auto-update states reported in UpdateStatus.State.

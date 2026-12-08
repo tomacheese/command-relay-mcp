@@ -6,7 +6,8 @@ import "command-relay-mcp/internal/proto"
 // looked up on PATH because the read-only tools run them by bare name.
 // tmux is never reported on Windows: its handlers always return unsupported
 // there, so a tmux.exe on PATH must not advertise it.
-func buildCapabilities(goos string, sandboxSupported bool, sandboxReason string, lookPath func(string) (string, error)) proto.Capabilities {
+// updateDisabledReason is empty when auto-update is on.
+func buildCapabilities(goos string, sandboxSupported bool, sandboxReason, updateDisabledReason string, lookPath func(string) (string, error)) proto.Capabilities {
 	found := func(name string) *bool {
 		_, err := lookPath(name)
 		ok := err == nil
@@ -19,9 +20,56 @@ func buildCapabilities(goos string, sandboxSupported bool, sandboxReason string,
 	caps := proto.Capabilities{
 		CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true,
 		Docker: found("docker"), Tmux: tmux,
+		Tools: buildToolSupport(goos, sandboxSupported, sandboxReason, updateDisabledReason, lookPath),
 	}
 	if !sandboxSupported {
 		caps.SandboxUnavailableReason = sandboxReason
 	}
 	return caps
+}
+
+// buildToolSupport lists only the tools whose support depends on the device.
+func buildToolSupport(goos string, sandboxSupported bool, sandboxReason, updateDisabledReason string, lookPath func(string) (string, error)) map[string]proto.ToolSupport {
+	windows := goos == "windows"
+	tools := map[string]proto.ToolSupport{}
+	set := func(support proto.ToolSupport, names ...string) {
+		for _, name := range names {
+			tools[name] = support
+		}
+	}
+	onPath := func(binary string) proto.ToolSupport {
+		if _, err := lookPath(binary); err != nil {
+			return proto.ToolSupport{Reason: binary + " not found on PATH"}
+		}
+		return proto.ToolSupport{Supported: true}
+	}
+
+	if sandboxSupported {
+		set(proto.ToolSupport{Supported: true}, "command_read")
+	} else if sandboxReason != "" {
+		set(proto.ToolSupport{Reason: sandboxReason}, "command_read")
+	} else {
+		set(proto.ToolSupport{Reason: "command_read sandbox is not available"}, "command_read")
+	}
+	set(onPath("git"), "git_status", "git_diff", "git_log")
+	set(onPath("docker"), "docker_ps", "docker_inspect", "docker_logs")
+
+	tmuxNames := []string{"tmux_sessions", "tmux_panes", "tmux_capture", "tmux_wait", "tmux_send", "tmux_new_session", "tmux_kill_session"}
+	if windows {
+		set(proto.ToolSupport{Reason: "tmux is not available on Windows"}, tmuxNames...)
+		// The Windows Agent answers these from the Service Control Manager and the Event Log.
+		set(proto.ToolSupport{Supported: true}, "systemd_status", "systemd_units")
+		set(proto.ToolSupport{Supported: true, Reason: "cursor and order oldest are not supported on Windows"}, "journal_query")
+	} else {
+		set(onPath("tmux"), tmuxNames...)
+		set(onPath("systemctl"), "systemd_status", "systemd_units")
+		set(onPath("journalctl"), "journal_query")
+	}
+
+	if updateDisabledReason == "" {
+		set(proto.ToolSupport{Supported: true}, "device_update_check")
+	} else {
+		set(proto.ToolSupport{Reason: "auto-update is disabled: " + updateDisabledReason}, "device_update_check")
+	}
+	return tools
 }

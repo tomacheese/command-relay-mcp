@@ -149,7 +149,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodFileSearch, fileHandlers.Search)
 	d.Handle(proto.MethodContentGrep, fileHandlers.Grep)
 
-	caps := buildCapabilities(runtime.GOOS, sandboxSupported, sandboxReason, exec.LookPath)
+	caps := buildCapabilities(runtime.GOOS, sandboxSupported, sandboxReason, updater.DisabledReason(), exec.LookPath)
 	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater)
 
 	log.Printf("agent: connecting to %s as device %q", cfg.GatewayURL, cfg.DeviceID)

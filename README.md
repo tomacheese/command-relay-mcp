@@ -165,8 +165,21 @@ The result also has a `gateway` object describing the Gateway itself: `version`,
 - `version_skew` is `true` on a connected device whose `agent_version` differs from `gateway.version`, ignoring one leading `v`. It is omitted otherwise: for an offline device, for an Agent that reports no version, and always when the Gateway is an unreleased build (`gateway.version` is `dev`).
 - `capabilities.sandbox` is `{"supported": true}` when `command_read` works on that device, or `{"supported": false, "reason": "..."}` when it does not and the Agent knows why.
 - `capabilities.docker` and `capabilities.tmux` report whether the binary is on the Agent's `PATH`. They are omitted when the Agent does not report them (older Agents), so an omitted value means unknown, not unavailable.
+- `capabilities.tools` maps a tool name to `{"supported": true}` or `{"supported": false, "reason": "..."}`, so you can see which tools will work on a device without calling them. `reason` explains an unsupported tool, and on a supported one it describes a limit (for example paging in `journal_query` on Windows). Only tools whose support depends on the device are listed; a tool that is not listed has no known device-specific restriction. The whole `tools` object is omitted when the Agent does not report it (older Agents), so an omitted object means unknown, not unsupported. Like the other capabilities it is determined when the Agent starts, so installing or removing a binary later is not reflected until the Agent restarts, and the per-call check always decides.
 - `update` is the Agent's auto-update status (see [Auto-update status](#auto-update-status)); it is always present.
 - For an offline device, `capabilities`, `agent_version` and `update` come from its last report and may be stale.
+
+The Agent reports these tools in `capabilities.tools`:
+
+| Tools | Supported when |
+|---|---|
+| `command_read` | The sandbox works (the reason is the sandbox's, as in `capabilities.sandbox`) |
+| `git_status`, `git_diff`, `git_log` | `git` is on the Agent's `PATH` |
+| `docker_ps`, `docker_inspect`, `docker_logs` | `docker` is on the Agent's `PATH` |
+| `tmux_sessions`, `tmux_panes`, `tmux_capture`, `tmux_wait`, `tmux_send`, `tmux_new_session`, `tmux_kill_session` | `tmux` is on the Agent's `PATH`; never on Windows |
+| `systemd_status`, `systemd_units` | `systemctl` is on the Agent's `PATH`; always on Windows (Service Control Manager) |
+| `journal_query` | `journalctl` is on the Agent's `PATH`; always on Windows (Event Log), where `cursor` and `order` oldest are not supported |
+| `device_update_check` | Auto-update is enabled on the Agent |
 
 By default the list of known devices lives in memory, so a Gateway restart forgets offline devices. Set `DEVICE_REGISTRY_PATH` to a file path to keep it across restarts; in Docker, mount a volume for that path:
 
