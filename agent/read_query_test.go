@@ -87,6 +87,30 @@ func TestBuildReadQueryCommand_UsesFixedReadOperations(t *testing.T) {
 			want: []string{"--user", "--unit", "command-relay-agent.service", "--since", journalSince, "--lines", "40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
 		},
 		{
+			name: "journal without unit reads every user unit",
+			in:   ReadQueryParams{Operation: readQueryJournal, Since: journalSince, Lines: 40},
+			bin:  "journalctl",
+			want: []string{"--user", "--since", journalSince, "--lines", "40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
+		},
+		{
+			name: "journal level without unit filters by priority",
+			in:   ReadQueryParams{Operation: readQueryJournal, Level: "err", Since: journalSince, Lines: 40},
+			bin:  "journalctl",
+			want: []string{"--user", "--priority=err", "--since", journalSince, "--lines", "40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
+		},
+		{
+			name: "journal unit and level",
+			in:   ReadQueryParams{Operation: readQueryJournal, Unit: "u.service", Level: "warning", Since: journalSince, Lines: 40},
+			bin:  "journalctl",
+			want: []string{"--user", "--unit", "u.service", "--priority=warning", "--since", journalSince, "--lines", "40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
+		},
+		{
+			name: "journal cursor without unit continues after the cursor",
+			in:   ReadQueryParams{Operation: readQueryJournal, Lines: 40, Cursor: "j1:s=a1;i=2f"},
+			bin:  "journalctl",
+			want: []string{"--user", "--after-cursor=s=a1;i=2f", "--lines=+40", "--output=short-iso", "--no-pager", "--quiet", "--show-cursor"},
+		},
+		{
 			name: "journal oldest first reads forward from since",
 			in:   ReadQueryParams{Operation: readQueryJournal, Unit: "command-relay-agent.service", Since: journalSince, Lines: 40, Order: "oldest"},
 			bin:  "journalctl",
