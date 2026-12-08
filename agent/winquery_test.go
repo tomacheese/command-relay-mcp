@@ -41,7 +41,7 @@ func TestFormatServiceUnitLine_States(t *testing.T) {
 
 func TestJournalXPath(t *testing.T) {
 	since := time.Date(2026, 11, 29, 11, 30, 5, 0, time.UTC)
-	got := journalXPath(since, "Spooler", "Print Spooler")
+	got := journalXPath(since, "", "Spooler", "Print Spooler")
 	want := "*[System[TimeCreated[@SystemTime>='2026-11-29T11:30:05.000Z']] and (System[Provider[@Name='Spooler']] or EventData[Data='Spooler'] or System[Provider[@Name='Print Spooler']] or EventData[Data='Print Spooler'])]"
 	if got != want {
 		t.Fatalf("journalXPath = %s, want %s", got, want)
@@ -50,10 +50,29 @@ func TestJournalXPath(t *testing.T) {
 
 func TestJournalXPath_SkipsNamesWithQuotes(t *testing.T) {
 	since := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
-	got := journalXPath(since, "Spooler", "it's", "")
+	got := journalXPath(since, "", "Spooler", "it's", "")
 	want := "*[System[TimeCreated[@SystemTime>='2026-11-29T00:00:00.000Z']] and (System[Provider[@Name='Spooler']] or EventData[Data='Spooler'])]"
 	if got != want {
 		t.Fatalf("journalXPath = %s, want %s", got, want)
+	}
+}
+
+func TestJournalXPath_LevelClauseAndNoNames(t *testing.T) {
+	since := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		level string
+		names []string
+		want  string
+	}{
+		{"level only", "Level>=1 and Level<=2", nil, "*[System[TimeCreated[@SystemTime>='2026-11-29T00:00:00.000Z']] and System[Level>=1 and Level<=2]]"},
+		{"level and name", "Level<=4", []string{"Spooler"}, "*[System[TimeCreated[@SystemTime>='2026-11-29T00:00:00.000Z']] and System[Level<=4] and (System[Provider[@Name='Spooler']] or EventData[Data='Spooler'])]"},
+		{"nothing else", "", []string{""}, "*[System[TimeCreated[@SystemTime>='2026-11-29T00:00:00.000Z']]]"},
+	}
+	for _, tc := range cases {
+		if got := journalXPath(since, tc.level, tc.names...); got != tc.want {
+			t.Errorf("%s: journalXPath = %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -74,6 +93,9 @@ func TestFormatEventXML(t *testing.T) {
 	}
 	if wantAt := time.Date(2026, 11, 29, 14, 8, 51, 400_336_900, time.UTC); !event.At.Equal(wantAt) {
 		t.Fatalf("time = %v, want %v", event.At, wantAt)
+	}
+	if event.RecordID != 446 {
+		t.Fatalf("record id = %d, want 446", event.RecordID)
 	}
 }
 

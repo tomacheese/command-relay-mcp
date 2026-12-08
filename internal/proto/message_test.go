@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -190,5 +191,83 @@ func TestSearchMethodsAreNotMutating(t *testing.T) {
 		if IsMutatingMethod(method) {
 			t.Errorf("IsMutatingMethod(%q) = true, want false", method)
 		}
+	}
+}
+
+func TestCapabilitiesToolsJSON(t *testing.T) {
+	data, err := json.Marshal(Capabilities{CommandExec: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "tools") {
+		t.Fatalf("nil Tools must be omitted, got %s", data)
+	}
+	in := Capabilities{Tools: map[string]ToolSupport{"tmux_send": {Supported: false, Reason: "tmux not found on PATH"}, "git_log": {Supported: true}}}
+	data, err = json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"tools":{"git_log":{"supported":true},"tmux_send":{"supported":false,"reason":"tmux not found on PATH"}}`
+	if !strings.Contains(string(data), want) {
+		t.Fatalf("marshaled = %s, want it to contain %s", data, want)
+	}
+	var out Capabilities
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Tools) != 2 || out.Tools["tmux_send"] != in.Tools["tmux_send"] || out.Tools["git_log"] != in.Tools["git_log"] {
+		t.Fatalf("round trip = %+v, want %+v", out.Tools, in.Tools)
+	}
+}
+
+func TestCapabilitiesSanitized(t *testing.T) {
+	straddle := strings.Repeat("a", 511) + "é"
+	in := Capabilities{
+		CommandRead: true,
+		Tools: map[string]ToolSupport{
+			"":                      {Supported: true},
+			strings.Repeat("k", 65): {Supported: true},
+			strings.Repeat("k", 64): {Supported: true},
+			"docker_ps":             {Supported: false, Reason: straddle},
+		},
+	}
+	got := in.Sanitized()
+	if len(got.Tools) != 2 {
+		t.Fatalf("Tools = %+v, want the empty and oversized keys dropped", got.Tools)
+	}
+	if r := got.Tools["docker_ps"].Reason; r != strings.Repeat("a", 511) {
+		t.Fatalf("Reason = %q, want it cut to 511 bytes on a rune boundary", r)
+	}
+	if len(in.Tools) != 4 || in.Tools["docker_ps"].Reason != straddle {
+		t.Fatalf("Sanitized mutated the receiver: %+v", in.Tools)
+	}
+	if !got.CommandRead {
+		t.Fatalf("other fields must be kept: %+v", got)
+	}
+}
+
+func TestCapabilitiesSanitizedCapsEntriesDeterministically(t *testing.T) {
+	tools := map[string]ToolSupport{}
+	for i := 0; i < MaxToolEntries+10; i++ {
+		tools[fmt.Sprintf("tool_%03d", i)] = ToolSupport{Supported: true}
+	}
+	got := Capabilities{Tools: tools}.Sanitized()
+	if len(got.Tools) != MaxToolEntries {
+		t.Fatalf("len = %d, want %d", len(got.Tools), MaxToolEntries)
+	}
+	if _, ok := got.Tools[fmt.Sprintf("tool_%03d", MaxToolEntries-1)]; !ok {
+		t.Fatalf("lowest keys must be kept")
+	}
+	if _, ok := got.Tools[fmt.Sprintf("tool_%03d", MaxToolEntries)]; ok {
+		t.Fatalf("keys past the cap must be dropped")
+	}
+}
+
+func TestCapabilitiesSanitizedNilWhenNothingRemains(t *testing.T) {
+	if got := (Capabilities{Tools: map[string]ToolSupport{"": {Supported: true}}}).Sanitized(); got.Tools != nil {
+		t.Fatalf("Tools = %+v, want nil", got.Tools)
+	}
+	if got := (Capabilities{}).Sanitized(); got.Tools != nil {
+		t.Fatalf("Tools = %+v, want nil", got.Tools)
 	}
 }

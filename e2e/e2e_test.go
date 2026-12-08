@@ -144,7 +144,11 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	_, dockerErr := exec.LookPath("docker")
 	_, tmuxErr := exec.LookPath("tmux")
 	hasDocker, hasTmux := dockerErr == nil, tmuxErr == nil
-	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true, Docker: &hasDocker, Tmux: &hasTmux}
+	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true, Docker: &hasDocker, Tmux: &hasTmux,
+		Tools: map[string]proto.ToolSupport{
+			"command_read": {Supported: sandboxSupported, Reason: "e2e sandbox reason"},
+			"tmux_send":    {Reason: "e2e tmux reason"},
+		}}
 	conn := agent.NewConnection(agentCfg, d, caps)
 	go conn.Run(ctx)
 }
@@ -237,6 +241,12 @@ func TestE2E_DevicesListAndPing(t *testing.T) {
 	}
 	if got.Capabilities.Docker == nil || got.Capabilities.Tmux == nil {
 		t.Fatalf("capabilities = %+v, want docker and tmux reported", got.Capabilities)
+	}
+	if tool := got.Capabilities.Tools["tmux_send"]; tool != (proto.ToolSupport{Reason: "e2e tmux reason"}) {
+		t.Fatalf("tools[tmux_send] = %+v, want the Agent's report", tool)
+	}
+	if _, ok := got.Capabilities.Tools["command_read"]; !ok || len(got.Capabilities.Tools) != 2 {
+		t.Fatalf("tools = %+v, want command_read and tmux_send", got.Capabilities.Tools)
 	}
 
 	var ping agent.PingResult

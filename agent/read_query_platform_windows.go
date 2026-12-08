@@ -11,11 +11,10 @@ import (
 	"command-relay-mcp/internal/proto"
 )
 
-var journalChannels = []string{"System", "Application"}
-
 // platformQuery maps the systemd/journal/tmux operations onto their Windows
 // counterparts: the Service Control Manager for services, the Event Log for
-// the journal, and an unsupported error for tmux. Everything else (git,
+// the journal, the Task Scheduler for scheduled_tasks, and an unsupported
+// error for tmux. Everything else (git,
 // docker, GitHub) falls through to the shared implementation.
 func (h *ReadQueryHandlers) platformQuery(ctx context.Context, p ReadQueryParams) (any, *proto.RPCError, bool) {
 	switch p.Operation {
@@ -31,15 +30,13 @@ func (h *ReadQueryHandlers) platformQuery(ctx context.Context, p ReadQueryParams
 	case readQueryJournal:
 		result, rpcErr := h.queryEventLog(ctx, p)
 		return result, rpcErr, true
+	case readQueryScheduledTasks:
+		result, rpcErr := h.queryScheduledTasks(ctx, p)
+		return result, rpcErr, true
 	case readQueryTmuxSessions, readQueryTmuxPanes, readQueryTmuxCapture:
 		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "tmux is not available on Windows"}, true
 	}
 	return nil, nil, false
-}
-
-func okResult(stdout string) ReadQueryResult {
-	code := 0
-	return ReadQueryResult{Stdout: stdout, ExitCode: &code}
 }
 
 // openSCM connects with the minimum rights a read-only query needs, so the
@@ -81,10 +78,6 @@ func readServiceInfo(m *mgr.Mgr, name string) (serviceInfo, string, error) {
 	}
 	info.Description = cfg.Description
 	return info, cfg.DisplayName, nil
-}
-
-func internalQueryError(message string) *proto.RPCError {
-	return &proto.RPCError{Code: proto.ErrInternal, Message: message}
 }
 
 func queryServiceStatus(name string) (any, *proto.RPCError) {
@@ -136,53 +129,75 @@ func queryServiceUnits(ctx context.Context) (any, *proto.RPCError) {
 }
 
 func (h *ReadQueryHandlers) queryEventLog(ctx context.Context, p ReadQueryParams) (any, *proto.RPCError) {
-	if !readQueryUnitPattern.MatchString(p.Unit) {
+	if p.Unit != "" && !readQueryUnitPattern.MatchString(p.Unit) {
 		return nil, invalidReadQuery("unit is invalid")
 	}
-	if isForwardPaging(p) {
-		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "cursor and order oldest are not supported for journal_query on Windows"}
+	channels, rpcErr := journalChannelSelection(p.Channel)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	levelClause, rpcErr := journalLevelClause(p.Level)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 	lines, err := boundedInteger(p.Lines, readQueryDefaultLines, readQueryMaxLines)
 	if err != nil {
 		return nil, invalidReadQuery("lines must be between 1 and 500")
 	}
-	sinceText, err := boundedJournalSince(p.Since)
-	if err != nil {
-		return nil, invalidReadQuery("since must be an RFC3339 timestamp within the last 30 days")
-	}
-	since, err := time.Parse(time.RFC3339, sinceText)
-	if err != nil {
-		return nil, internalQueryError("since could not be parsed")
+
+	var incoming []journalCursorEntry
+	if p.Cursor != "" {
+		incoming, rpcErr = decodeJournalCursor(p.Cursor, channels)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+	} else {
+		sinceText, err := boundedJournalSince(p.Since)
+		if err != nil {
+			return nil, invalidReadQuery("since must be an RFC3339 timestamp within the last 30 days")
+		}
+		since, err := time.Parse(time.RFC3339, sinceText)
+		if err != nil {
+			return nil, internalQueryError("since could not be parsed")
+		}
+		incoming = journalStartEntries(channels, since)
 	}
 
-	names := []string{p.Unit}
-	if displayName := serviceDisplayName(p.Unit); displayName != "" {
-		names = append(names, displayName)
+	var names []string
+	if p.Unit != "" {
+		names = []string{p.Unit}
+		if displayName := serviceDisplayName(p.Unit); displayName != "" {
+			names = append(names, displayName)
+		}
 	}
-	xpath := journalXPath(since, names...)
 
+	forward := isForwardPaging(p)
 	ctx, cancel := context.WithTimeout(ctx, readQueryTimeout)
 	defer cancel()
-	var chunks [][]eventLine
-	for _, channel := range journalChannels {
-		events, err := queryChannelEvents(ctx, channel, xpath, lines)
+	chunks := make([][]eventLine, len(channels))
+	for i, channel := range channels {
+		var skip func(eventLine) bool
+		if forward {
+			entry := incoming[i]
+			skip = func(e eventLine) bool { return !isAfterCursor(e, entry) }
+		}
+		xpath := journalXPath(incoming[i].lowerBound(), levelClause, names...)
+		events, err := queryChannelEvents(ctx, channel, xpath, lines, forward, skip)
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
 			return ReadQueryResult{TimedOut: true}, nil
 		case errors.Is(err, context.Canceled):
 			return nil, &proto.RPCError{Code: proto.ErrTimeout, Message: "read query was canceled"}
 		case err != nil:
-			return nil, internalQueryError("event log could not be queried")
+			return nil, mapEventLogError(channel, err)
 		}
-		chunks = append(chunks, events)
+		chunks[i] = events
 	}
-	merged := joinEvents(mergeEvents(lines, chunks...))
-	result := okResult(merged)
-	if len(merged) > proto.MaxCommandOutputBytes {
-		result.Stdout = merged[:proto.MaxCommandOutputBytes]
-		result.StdoutTruncated = true
+	page := mergeEvents(lines, chunks...)
+	if forward {
+		page = mergeForward(lines, chunks...)
 	}
-	return result, nil
+	return shapeJournalPage(journalPageInput{Forward: forward, Lines: lines, Channels: channels, Incoming: incoming, Read: chunks, Page: page}), nil
 }
 
 // serviceDisplayName returns the display name of the named service, or ""

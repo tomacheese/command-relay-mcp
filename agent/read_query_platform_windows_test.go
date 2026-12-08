@@ -80,15 +80,12 @@ func TestWindowsQuery_InvalidUnitIsRejected(t *testing.T) {
 	}
 }
 
-func TestWindowsQuery_PagingArgumentsAreUnsupported(t *testing.T) {
-	const journalMsg = "cursor and order oldest are not supported for journal_query on Windows"
+func TestWindowsQuery_TmuxPagingArgumentsAreUnsupported(t *testing.T) {
 	cases := []struct {
 		name    string
 		in      ReadQueryParams
 		wantMsg string
 	}{
-		{"journal cursor", ReadQueryParams{Operation: readQueryJournal, Unit: "EventLog", Cursor: "j1:s=a;i=1"}, journalMsg},
-		{"journal order oldest", ReadQueryParams{Operation: readQueryJournal, Unit: "EventLog", Order: "oldest"}, journalMsg},
 		{"tmux cursor", ReadQueryParams{Operation: readQueryTmuxCapture, PaneID: "%1", Cursor: "t1:0"}, "tmux is not available on Windows"},
 		{"tmux order oldest", ReadQueryParams{Operation: readQueryTmuxCapture, PaneID: "%1", Order: "oldest"}, "tmux is not available on Windows"},
 	}
