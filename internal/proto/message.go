@@ -44,6 +44,7 @@ const (
 	MethodTmuxNewSession   = "tmux.new_session"
 	MethodTmuxKillSession  = "tmux.kill_session"
 	MethodUpdateCheck      = "update.check"
+	MethodHostOverview     = "host.overview"
 )
 
 // mutatingMethods are the methods that change Agent-side state. If the
@@ -201,6 +202,37 @@ type UpdateStatusMessage struct {
 // UpdateStatus either way.
 type UpdateCheckResult struct {
 	Started bool `json:"started"`
+}
+
+// HostOverviewResult is the result of host.overview. Every field except OS
+// and Arch is omitted when the platform cannot provide it, never zero-filled,
+// so a missing field and a real zero stay distinguishable.
+type HostOverviewResult struct {
+	OS   string `json:"os"`
+	Arch string `json:"arch"`
+	// OSName is a product family such as "Windows 11"; OSVersion is the
+	// dotted version, which on Windows ends in the build number.
+	OSName    string `json:"os_name,omitempty"`
+	OSVersion string `json:"os_version,omitempty"`
+	// UptimeSeconds is a pointer so that an uptime of 0 is not omitted.
+	UptimeSeconds *uint64     `json:"uptime_seconds,omitempty"`
+	Memory        *HostMemory `json:"memory,omitempty"`
+	Disks         []HostDisk  `json:"disks,omitempty"`
+}
+
+// HostMemory is physical memory in bytes.
+type HostMemory struct {
+	TotalBytes     uint64 `json:"total_bytes"`
+	AvailableBytes uint64 `json:"available_bytes"`
+}
+
+// HostDisk is one local volume. Path is the drive root on Windows (`C:\`).
+// FreeBytes is the space available to the Agent's user, which a quota can
+// make smaller than the volume's free space.
+type HostDisk struct {
+	Path       string `json:"path"`
+	TotalBytes uint64 `json:"total_bytes"`
+	FreeBytes  uint64 `json:"free_bytes"`
 }
 
 // Hello is the first message an Agent sends after connecting.
