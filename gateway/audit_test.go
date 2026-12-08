@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -120,7 +121,8 @@ func TestAuditLog_FileAppendsJSONLinesWithMode0600(t *testing.T) {
 		t.Fatalf("file content:\n%s\nwant:\n%s", data, want)
 	}
 	info, _ := os.Stat(path)
-	if info.Mode().Perm() != 0o600 {
+	// Windows does not enforce permission bits, so the mode cannot be asserted there.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
 	}
 }
