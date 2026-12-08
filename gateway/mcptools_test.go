@@ -627,16 +627,18 @@ func TestNewMCPMux_UnrelatedPathGets404(t *testing.T) {
 }
 
 type testDialedDevice struct {
-	ws                     *websocket.Conn
-	lastClientContextID    string
-	lastFileReadParams     json.RawMessage
-	lastFileUploadParams   json.RawMessage
-	lastFileDownloadParams json.RawMessage
-	lastTmuxMethod         string
-	lastTmuxParams         string
-	lastReadQueryParams    string
-	lastCommandParams      json.RawMessage
-	lastExecGetParams      json.RawMessage
+	ws                          *websocket.Conn
+	lastClientContextID         string
+	lastFileReadParams          json.RawMessage
+	lastFileUploadParams        json.RawMessage
+	lastFileDownloadParams      json.RawMessage
+	lastDirectoryDownloadParams json.RawMessage
+	lastArchiveUploadParams     json.RawMessage
+	lastTmuxMethod              string
+	lastTmuxParams              string
+	lastReadQueryParams         string
+	lastCommandParams           json.RawMessage
+	lastExecGetParams           json.RawMessage
 }
 
 func newTestDialedDevice(t *testing.T, wsURL, deviceID string) *testDialedDevice {
@@ -698,6 +700,12 @@ func (d *testDialedDevice) serve() {
 		case proto.MethodFileDownload:
 			d.lastFileDownloadParams = req.Params
 			resp.Result = json.RawMessage(`{"download_id":"d1","size":9,"mtime":"2026-12-08T00:00:00Z","sha256":"s","chunk":{"offset":4,"length":3,"encoding":"gzip","content_base64":"eA==","chunk_sha256":"c","has_more":true}}`)
+		case proto.MethodDirectoryDownload:
+			d.lastDirectoryDownloadParams = req.Params
+			resp.Result = json.RawMessage(`{"download_id":"dd1","size":9,"mtime":"2026-12-09T00:00:00Z","sha256":"s","entries":3,"skipped_symlinks":1,"skipped_other":2}`)
+		case proto.MethodArchiveUpload:
+			d.lastArchiveUploadParams = req.Params
+			resp.Result = json.RawMessage(`{"received":4,"chunk_sha256":"c","sha256":"s","committed":true,"extracted":{"files":2,"directories":1,"bytes":16}}`)
 		case proto.MethodFileRead:
 			d.lastFileReadParams = req.Params
 			resp.Result = json.RawMessage(`{"content_base64":"aGVsbG8=","size":5}`)

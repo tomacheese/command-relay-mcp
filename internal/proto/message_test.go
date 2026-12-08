@@ -54,6 +54,15 @@ func TestFileUploadIsMutating(t *testing.T) {
 	}
 }
 
+func TestArchiveMethodsMutating(t *testing.T) {
+	if !IsMutatingMethod(MethodArchiveUpload) {
+		t.Errorf("IsMutatingMethod(%q) = false, want true", MethodArchiveUpload)
+	}
+	if IsMutatingMethod(MethodDirectoryDownload) {
+		t.Errorf("IsMutatingMethod(%q) = true, want false", MethodDirectoryDownload)
+	}
+}
+
 func TestResponseErrorRoundTrip(t *testing.T) {
 	resp := Response{Type: "response", RequestID: "req-1", Error: &RPCError{Code: ErrProcessNotFound, Message: "no such process"}}
 	data, err := json.Marshal(resp)
