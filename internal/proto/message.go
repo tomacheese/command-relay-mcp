@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/json"
+	"sort"
 	"time"
 	"unicode/utf8"
 )
@@ -44,6 +45,7 @@ const (
 	MethodTmuxNewSession   = "tmux.new_session"
 	MethodTmuxKillSession  = "tmux.kill_session"
 	MethodUpdateCheck      = "update.check"
+	MethodHostOverview     = "host.overview"
 )
 
 // mutatingMethods are the methods that change Agent-side state. If the
@@ -132,6 +134,53 @@ type Capabilities struct {
 	// SandboxUnavailableReason is set only when CommandRead is false and
 	// the Agent knows why.
 	SandboxUnavailableReason string `json:"sandbox_unavailable_reason,omitempty"`
+	// Tools covers only the MCP tools whose support depends on the device,
+	// keyed by tool name. A reporting Agent always includes command_read, so
+	// a nil map means the Agent predates this field.
+	Tools map[string]ToolSupport `json:"tools,omitempty"`
+}
+
+// ToolSupport says whether one MCP tool works on a device. Reason explains
+// an unsupported tool, and may also describe a limit of a supported one.
+type ToolSupport struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+const (
+	// MaxToolEntries bounds Capabilities.Tools after Sanitized.
+	MaxToolEntries = 64
+	// MaxToolNameBytes bounds a Capabilities.Tools key after Sanitized.
+	MaxToolNameBytes = 64
+)
+
+// Sanitized returns c with Tools bounded for storage and output: empty and
+// over-long keys are dropped, only the first MaxToolEntries keys in sorted
+// order are kept, and each Reason is cut to MaxUpdateTextBytes. The receiver's
+// map is not modified because the hello's Capabilities is shared.
+func (c Capabilities) Sanitized() Capabilities {
+	keys := make([]string, 0, len(c.Tools))
+	for k := range c.Tools {
+		if k != "" && len(k) <= MaxToolNameBytes {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > MaxToolEntries {
+		keys = keys[:MaxToolEntries]
+	}
+	if len(keys) == 0 {
+		c.Tools = nil
+		return c
+	}
+	clean := make(map[string]ToolSupport, len(keys))
+	for _, k := range keys {
+		t := c.Tools[k]
+		t.Reason = truncateUTF8(t.Reason, MaxUpdateTextBytes)
+		clean[k] = t
+	}
+	c.Tools = clean
+	return c
 }
 
 // Auto-update states reported in UpdateStatus.State.
@@ -201,6 +250,37 @@ type UpdateStatusMessage struct {
 // UpdateStatus either way.
 type UpdateCheckResult struct {
 	Started bool `json:"started"`
+}
+
+// HostOverviewResult is the result of host.overview. Every field except OS
+// and Arch is omitted when the platform cannot provide it, never zero-filled,
+// so a missing field and a real zero stay distinguishable.
+type HostOverviewResult struct {
+	OS   string `json:"os"`
+	Arch string `json:"arch"`
+	// OSName is a product family such as "Windows 11"; OSVersion is the
+	// dotted version, which on Windows ends in the build number.
+	OSName    string `json:"os_name,omitempty"`
+	OSVersion string `json:"os_version,omitempty"`
+	// UptimeSeconds is a pointer so that an uptime of 0 is not omitted.
+	UptimeSeconds *uint64     `json:"uptime_seconds,omitempty"`
+	Memory        *HostMemory `json:"memory,omitempty"`
+	Disks         []HostDisk  `json:"disks,omitempty"`
+}
+
+// HostMemory is physical memory in bytes.
+type HostMemory struct {
+	TotalBytes     uint64 `json:"total_bytes"`
+	AvailableBytes uint64 `json:"available_bytes"`
+}
+
+// HostDisk is one local volume. Path is the drive root on Windows (`C:\`).
+// FreeBytes is the space available to the Agent's user, which a quota can
+// make smaller than the volume's free space.
+type HostDisk struct {
+	Path       string `json:"path"`
+	TotalBytes uint64 `json:"total_bytes"`
+	FreeBytes  uint64 `json:"free_bytes"`
 }
 
 // Hello is the first message an Agent sends after connecting.

@@ -59,11 +59,13 @@ type systemdUnitInput struct {
 
 type journalQueryInput struct {
 	DeviceID string `json:"device_id"`
-	Unit     string `json:"unit"`
+	Unit     string `json:"unit,omitempty"`
 	Since    string `json:"since,omitempty"`
 	Lines    int    `json:"lines,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
 	Order    string `json:"order,omitempty"`
+	Level    string `json:"level,omitempty"`
+	Channel  string `json:"channel,omitempty"`
 }
 
 type tmuxSessionInput struct {
@@ -126,8 +128,8 @@ func registerReadQueryTools(server *mcp.Server, reg *Registry) {
 	addReadQueryTool(server, reg, "systemd_units", "List user systemd service units.", func(in readQueryInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "systemd_units"}
 	})
-	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) for one user systemd unit from an RFC3339 timestamp within the last 30 days (default 1h ago). By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first; has_more reports that the page was filled. A truncated page has no next_cursor: retry with fewer lines. Cursor and order oldest are unsupported on a Windows Agent.", func(in journalQueryInput) agent.ReadQueryParams {
-		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order}
+	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) of logs from an RFC3339 timestamp within the last 30 days (default 1h ago). A Linux Agent reads one user systemd unit and requires unit. A Windows Agent reads the Event Log: unit is optional (it matches events whose provider or event data names the service), level is a journald priority name (emerg, alert, crit, err, warning, notice, info, debug) meaning that priority or more severe, and channel selects System, Application, Security or Microsoft-Windows-PowerShell/Operational (default System and Application together). level and channel are Windows only. By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first; repeat the same unit, level and channel on every page; has_more reports that the page was filled. A truncated page has no next_cursor: retry with fewer lines.", func(in journalQueryInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order, Level: in.Level, Channel: in.Channel}
 	})
 	addReadQueryTool(server, reg, "tmux_sessions", "List existing tmux sessions without starting a server.", func(in readQueryInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "tmux_sessions"}

@@ -45,6 +45,7 @@ func NewPersistentRegistry(path string) (*Registry, error) {
 			if d.DeviceID == "" {
 				return nil, fmt.Errorf("device registry %s: entry %d has an empty device_id", path, i)
 			}
+			d.Capabilities = d.Capabilities.Sanitized()
 			if d.Update != nil {
 				u := d.Update.Sanitized()
 				d.Update = &u
