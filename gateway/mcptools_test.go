@@ -11,6 +11,7 @@ import (
 
 	"command-relay-mcp/agent"
 	"command-relay-mcp/internal/proto"
+	"command-relay-mcp/internal/version"
 	"github.com/coder/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -600,6 +601,25 @@ func (d *testDialedDevice) Close() { d.ws.CloseNow() }
 // generic map, so tests can assert which JSON keys are present or absent.
 func rawDevicesList(t *testing.T, reg *Registry) []map[string]any {
 	t.Helper()
+	var devices []map[string]any
+	for _, d := range rawDevicesListResult(t, reg)["devices"].([]any) {
+		devices = append(devices, d.(map[string]any))
+	}
+	return devices
+}
+
+// setGatewayVersion overrides the build-time Gateway version for one test.
+func setGatewayVersion(t *testing.T, v string) {
+	t.Helper()
+	old := version.Version
+	version.Version = v
+	t.Cleanup(func() { version.Version = old })
+}
+
+// rawDevicesListResult returns the whole devices_list result, including the
+// gateway block, as a generic map.
+func rawDevicesListResult(t *testing.T, reg *Registry) map[string]any {
+	t.Helper()
 	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
 	defer mcpSrv.Close()
 
@@ -616,13 +636,11 @@ func rawDevicesList(t *testing.T, reg *Registry) []map[string]any {
 	if err != nil || res.IsError {
 		t.Fatalf("devices_list: err=%v res=%+v", err, res)
 	}
-	var out struct {
-		Devices []map[string]any `json:"devices"`
-	}
+	var out map[string]any
 	if err := unmarshalStructured(res.StructuredContent, &out); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	return out.Devices
+	return out
 }
 
 func waitForDevice(t *testing.T, reg *Registry, deviceID string, connected bool) {
@@ -748,6 +766,104 @@ func TestMCPServer_DevicesListIsSortedByDeviceID(t *testing.T) {
 	devices := rawDevicesList(t, reg)
 	if len(devices) != 2 || devices[0]["device_id"] != "alpha" || devices[1]["device_id"] != "zulu" {
 		t.Fatalf("devices = %+v, want [alpha zulu]", devices)
+	}
+}
+
+func gatewayBlock(t *testing.T, reg *Registry) map[string]any {
+	t.Helper()
+	g, ok := rawDevicesListResult(t, reg)["gateway"].(map[string]any)
+	if !ok {
+		t.Fatal("devices_list result has no gateway object")
+	}
+	return g
+}
+
+func TestMCPServer_DevicesListReportsGatewayVersionAndStartTime(t *testing.T) {
+	setGatewayVersion(t, "1.0.0")
+	reg := NewRegistry()
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	now, advance := fakeClock(t0)
+	reg.startedAt = t0
+	reg.now = now
+	advance(90 * time.Second)
+
+	g := gatewayBlock(t, reg)
+	if g["version"] != "1.0.0" || g["started_at"] != "2026-12-01T00:00:00Z" || g["uptime_seconds"] != float64(90) {
+		t.Fatalf("gateway = %+v", g)
+	}
+}
+
+func TestMCPServer_DevicesListUptimeIsNotNegative(t *testing.T) {
+	reg := NewRegistry()
+	reg.now = func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
+	reg.startedAt = time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+
+	if got := gatewayBlock(t, reg)["uptime_seconds"]; got != float64(0) {
+		t.Fatalf("uptime_seconds = %v, want 0", got)
+	}
+}
+
+func TestMCPServer_DevicesListGatewayCountsConnectedAndKnown(t *testing.T) {
+	reg := NewRegistry()
+	registerBareDevice(reg, proto.Hello{DeviceID: "online", OS: "linux", Arch: "amd64"})
+	off := &AgentConn{deviceID: "offline", os: "linux", arch: "amd64"}
+	reg.Register(off)
+	reg.Unregister(off)
+
+	g := gatewayBlock(t, reg)
+	if g["connected_devices"] != float64(1) || g["known_devices"] != float64(2) {
+		t.Fatalf("gateway = %+v, want connected_devices=1 known_devices=2", g)
+	}
+}
+
+func TestMCPServer_DevicesListMarksVersionSkew(t *testing.T) {
+	setGatewayVersion(t, "1.0.0")
+	reg := NewRegistry()
+	for id, v := range map[string]string{"old": "0.9.0", "same": "1.0.0", "prefixed": "v1.0.0", "silent": ""} {
+		registerBareDevice(reg, proto.Hello{DeviceID: id, OS: "linux", Arch: "amd64", AgentVersion: v})
+	}
+
+	for _, d := range rawDevicesList(t, reg) {
+		skew, present := d["version_skew"]
+		if d["device_id"] == "old" {
+			if skew != true {
+				t.Fatalf("old: version_skew = %v, want true", skew)
+			}
+		} else if present {
+			t.Fatalf("%v: unexpected version_skew %v", d["device_id"], skew)
+		}
+	}
+}
+
+func TestMCPServer_DevicesListGatewayVersionWithLeadingVMatchesAgentWithout(t *testing.T) {
+	setGatewayVersion(t, "v1.0.0")
+	reg := NewRegistry()
+	registerBareDevice(reg, proto.Hello{DeviceID: "a", OS: "linux", Arch: "amd64", AgentVersion: "1.0.0"})
+
+	if _, present := rawDevicesList(t, reg)[0]["version_skew"]; present {
+		t.Fatal("version_skew must be absent when versions differ only by a leading v")
+	}
+}
+
+func TestMCPServer_DevicesListOfflineDeviceIsNeverSkewed(t *testing.T) {
+	setGatewayVersion(t, "1.0.0")
+	reg := NewRegistry()
+	c := &AgentConn{deviceID: "a", os: "linux", arch: "amd64", agentVersion: "0.9.0"}
+	reg.Register(c)
+	reg.Unregister(c)
+
+	if _, present := rawDevicesList(t, reg)[0]["version_skew"]; present {
+		t.Fatal("version_skew must be absent for an offline device")
+	}
+}
+
+func TestMCPServer_DevicesListDevGatewayNeverFlagsSkew(t *testing.T) {
+	setGatewayVersion(t, version.DevVersion)
+	reg := NewRegistry()
+	registerBareDevice(reg, proto.Hello{DeviceID: "a", OS: "linux", Arch: "amd64", AgentVersion: "0.9.0"})
+
+	if _, present := rawDevicesList(t, reg)[0]["version_skew"]; present {
+		t.Fatal("version_skew must be absent when the Gateway is a dev build")
 	}
 }
 

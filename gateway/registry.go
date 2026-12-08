@@ -43,11 +43,18 @@ type Registry struct {
 	known   map[string]*KnownDevice
 	now     func() time.Time
 	persist *persister
+
+	startedAt time.Time
 }
 
 func NewRegistry() *Registry {
-	return &Registry{conns: make(map[string]*AgentConn), known: make(map[string]*KnownDevice), now: time.Now}
+	r := &Registry{conns: make(map[string]*AgentConn), known: make(map[string]*KnownDevice), now: time.Now}
+	r.startedAt = r.now()
+	return r
 }
+
+// StartedAt is the time the Registry was created, i.e. the Gateway start.
+func (r *Registry) StartedAt() time.Time { return r.startedAt }
 
 // Register replaces any existing connection for the same device_id,
 // closing the old one (the new connection wins).
