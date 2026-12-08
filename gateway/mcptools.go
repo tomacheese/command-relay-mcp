@@ -487,6 +487,15 @@ type FileUploadToolParams struct {
 	ExpectedSHA256      string `json:"expected_sha256,omitempty"`
 }
 
+type FileDownloadToolParams struct {
+	DeviceID   string `json:"device_id"`
+	Path       string `json:"path"`
+	DownloadID string `json:"download_id,omitempty"`
+	Offset     *int64 `json:"offset,omitempty"`
+	MaxBytes   *int64 `json:"max_bytes,omitempty"`
+	Encoding   string `json:"encoding,omitempty"`
+}
+
 type FileWriteToolParams struct {
 	DeviceID       string `json:"device_id"`
 	Path           string `json:"path"`
@@ -562,6 +571,18 @@ func registerFilesystemTools(server *mcp.Server, reg *Registry) {
 			var out agent.FileUploadResult
 			if err := json.Unmarshal(raw, &out); err != nil {
 				return nil, agent.FileUploadResult{}, err
+			}
+			return nil, out, nil
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "file_download", Description: "Download a large file in chunks of at most 2 MiB (decoded, sent as base64) that can be resumed, with a snapshot that makes a concurrent change fail instead of mixing versions. Start: call with only path (no download_id). The Agent pins the file and returns download_id, size, mtime and the whole-file sha256; this reads the whole file once to hash it, so it takes time proportional to the file size. Chunks: call with path, download_id and offset (0 first, then the previous offset plus its chunk.length); max_bytes (1 to 2097152, default 2097152) sets the chunk size. Each result has a chunk with offset, length, encoding, content_base64, chunk_sha256 and has_more. length and chunk_sha256 always describe the decoded bytes. Optional encoding gzip compresses the chunk before base64, which helps text and logs; always read chunk.encoding, because a chunk that does not get smaller is returned as identity. The chunk with has_more false ends the download and closes the snapshot; then compare the SHA-256 of the bytes you assembled with the sha256 from the start call. A chunk call can be repeated at any offset while the snapshot is open. If the file was modified in place the call fails with snapshot_changed (detected by size and mtime, so the final sha256 comparison is the authoritative check). After an interruption, repeat the chunk call; if it fails with snapshot_expired (idle for 5 minutes, Agent restart or already finished), start again and continue from your offset only when size, mtime and sha256 equal those of the first start, otherwise begin from offset 0. At most 16 snapshots (shared with file_read snapshot reads) are open per Agent. Only regular files are supported.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, req *mcp.CallToolRequest, in FileDownloadToolParams) (*mcp.CallToolResult, agent.FileDownloadResult, error) {
+			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodFileDownload, agent.FileDownloadParams{Path: in.Path, DownloadID: in.DownloadID, Offset: in.Offset, MaxBytes: in.MaxBytes, Encoding: in.Encoding})
+			if err != nil {
+				return nil, agent.FileDownloadResult{}, err
+			}
+			var out agent.FileDownloadResult
+			if err := json.Unmarshal(raw, &out); err != nil {
+				return nil, agent.FileDownloadResult{}, err
 			}
 			return nil, out, nil
 		})

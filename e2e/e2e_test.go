@@ -132,6 +132,7 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	d.Handle(proto.MethodFileList, fileHandlers.List)
 	d.Handle(proto.MethodFileWrite, fileHandlers.Write)
 	d.Handle(proto.MethodFileUpload, fileHandlers.Upload)
+	d.Handle(proto.MethodFileDownload, fileHandlers.Download)
 	d.Handle(proto.MethodFileMove, fileHandlers.Move)
 	d.Handle(proto.MethodFileDelete, fileHandlers.Delete)
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
@@ -201,6 +202,25 @@ func callToolOn(t *testing.T, session *mcp.ClientSession, name string, args map[
 	if err := json.Unmarshal(raw, out); err != nil {
 		t.Fatalf("CallTool %s: unmarshal: %v", name, err)
 	}
+}
+
+// callToolExpectError calls a tool that must fail and returns its error text.
+func (h *harness) callToolExpectError(t *testing.T, name string, args map[string]any) string {
+	t.Helper()
+	res, err := h.mcpClient.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("CallTool %s: %v", name, err)
+	}
+	if !res.IsError {
+		t.Fatalf("CallTool %s succeeded, want a tool error: %+v", name, res.StructuredContent)
+	}
+	var msg string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			msg += tc.Text
+		}
+	}
+	return msg
 }
 
 func TestE2E_DevicesListAndPing(t *testing.T) {

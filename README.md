@@ -41,7 +41,7 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 
 ### Large file transfers
 
-The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carry a large file. `file_upload` and snapshot reads move a file of any size in bounded chunks, verify it with SHA-256, and can be resumed. They need an Agent that supports them: an older Agent answers `file_upload` with `invalid_request: unknown method: file.upload` and returns no `chunk_sha256` or `snapshot_id`.
+The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carry a large file. `file_upload`, `file_download` and snapshot reads move a file of any size in bounded chunks, verify it with SHA-256, and can be resumed. They need an Agent that supports them: an older Agent answers `file_upload` with `invalid_request: unknown method: file.upload` and returns no `chunk_sha256` or `snapshot_id`.
 
 **Upload.** Choose a unique `upload_id` (1 to 64 characters of `A-Z a-z 0-9 _ -`) and send each chunk of at most 2 MiB with `file_upload`, giving its `offset` (0 first, then the previous offset plus the chunk length). The result's `received` is the next offset and `chunk_sha256` the digest of the chunk sent; an optional `expected_chunk_sha256` rejects a corrupted chunk with `checksum_mismatch`. The chunks accumulate in a temporary file `.<name>.upload-<upload_id>` next to `path`; the destination is not touched until a call with `commit: true` (on the last chunk, or on an empty chunk after it) renames the file into place. `expected_sha256` on the commit call verifies the whole file, and a mismatch fails with `checksum_mismatch` and leaves the destination unchanged. The committed file keeps an existing target's permission bits, and a symlinked destination is followed; a destination that exists but is not a regular file is rejected.
 
@@ -56,6 +56,13 @@ The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carr
 - The snapshot holds the file open, so replacing the file with an atomic `file_write` or a rename does not disturb a Linux transfer. A change made in place is detected by comparing size and modification time and fails with `snapshot_changed`; a change that preserves both is not detected, so check the final `sha256` when it matters.
 - A snapshot that is idle for 5 minutes, already finished, or lost to an Agent restart fails with `snapshot_expired`; start a new one and compare `sha256`. An Agent holds at most 16 snapshots.
 - On a Windows Agent an open snapshot blocks `file_write` (truncate mode), `file_move` and `file_delete` of that file until the snapshot ends.
+
+**`file_download`.** The symmetric counterpart of `file_upload`, built on the same snapshots. Call it with only `path` to start: the Agent pins the file and returns `download_id`, `size`, `mtime` and the whole-file `sha256` (this reads the whole file once to hash it, so it takes time proportional to the size). Then call it with `path`, `download_id` and `offset` (0 first, then the previous offset plus `chunk.length`); `max_bytes` (1 to 2097152, default 2 MiB) sets the chunk size. Each result has a `chunk` with `offset`, `length`, `encoding`, `content_base64`, `chunk_sha256` and `has_more`. The chunk with `has_more: false` ends the download; compare the SHA-256 of the bytes you assembled with the `sha256` from the start call.
+
+- `encoding: "gzip"` compresses a chunk before base64, which helps text such as logs. Always read `chunk.encoding`: a chunk that does not get smaller is returned as `identity`. `length` and `chunk_sha256` always describe the decoded bytes.
+- A chunk call can be repeated at any offset while the snapshot is open, so an interrupted transfer resumes by repeating the call. After `snapshot_expired` (idle for 5 minutes, Agent restart, or the download already finished), start again and continue from your offset only if `size`, `mtime` and `sha256` equal those of the first start; otherwise begin from offset 0.
+- Change detection, the 16-snapshot limit, the 5 minute idle expiry and the Windows blocking behavior are the same as for snapshot reads, and snapshots are shared between `file_read` and `file_download`. A file modified in place fails with `snapshot_changed`; because that check compares only size and modification time, the final `sha256` comparison is the authoritative one.
+- An older Agent answers `file_download` with `invalid_request: unknown method: file.download`.
 
 ### Search tools
 

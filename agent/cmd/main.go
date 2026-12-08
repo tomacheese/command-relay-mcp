@@ -141,6 +141,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodFileList, fileHandlers.List)
 	d.Handle(proto.MethodFileWrite, fileHandlers.Write)
 	d.Handle(proto.MethodFileUpload, fileHandlers.Upload)
+	d.Handle(proto.MethodFileDownload, fileHandlers.Download)
 	d.Handle(proto.MethodFileMove, fileHandlers.Move)
 	d.Handle(proto.MethodFileDelete, fileHandlers.Delete)
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
