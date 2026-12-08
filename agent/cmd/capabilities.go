@@ -57,7 +57,7 @@ func buildToolSupport(goos string, sandboxSupported bool, sandboxReason, updateD
 		set(proto.ToolSupport{Reason: "command_read sandbox is not available"}, "command_read")
 	}
 	set(onPath("git"), "git_status", "git_diff", "git_log")
-	set(onPath("docker"), "docker_ps", "docker_inspect", "docker_logs")
+	set(onPath("docker"), "docker_ps", "docker_inspect", "docker_logs", "docker_stats", "docker_compose_ls")
 
 	tmuxNames := []string{"tmux_sessions", "tmux_panes", "tmux_capture", "tmux_wait", "tmux_send", "tmux_new_session", "tmux_kill_session"}
 	if windows {
