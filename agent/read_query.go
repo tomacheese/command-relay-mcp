@@ -41,6 +41,7 @@ const (
 	readQueryDockerPS       = "docker_ps"
 	readQueryDockerInspect  = "docker_inspect"
 	readQueryDockerLogs     = "docker_logs"
+	readQueryDockerStats    = "docker_stats"
 	readQuerySystemdStatus  = "systemd_status"
 	readQuerySystemdUnits   = "systemd_units"
 	readQueryJournal        = "journal_query"
@@ -51,6 +52,8 @@ const (
 	readQueryGitHubRepo     = "github_repo"
 	readQueryGitHubIssue    = "github_issue"
 	readQueryGitHubPull     = "github_pull_request"
+
+	readQueryDockerComposeLS = "docker_compose_ls"
 )
 
 var (
@@ -185,6 +188,8 @@ func finishPagedResult(p ReadQueryParams, result ReadQueryResult) ReadQueryResul
 		return finishJournalResult(p, result)
 	case readQueryDockerLogs:
 		return finishDockerResult(p, result)
+	case readQueryDockerStats:
+		return finishDockerStatsResult(p, result)
 	}
 	return result
 }
@@ -292,6 +297,17 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 		if p.IncludeAll {
 			cmd.args = append(cmd.args, "--all")
 		}
+	case readQueryDockerStats:
+		// docker stats has no count flag, so the limit is applied to the output
+		// by finishDockerStatsResult; it is only validated here.
+		if _, err := boundedInteger(p.Limit, readQueryDefaultLines, readQueryMaxLines); err != nil {
+			return cmd, invalidReadQuery("limit must be between 1 and 500")
+		}
+		cmd.name = "docker"
+		cmd.args = []string{"stats", "--no-stream", "--format", "{{.ID}}\\t{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}"}
+	case readQueryDockerComposeLS:
+		cmd.name = "docker"
+		cmd.args = []string{"compose", "ls", "--format", "json"}
 	case readQueryDockerInspect:
 		if !readQueryContainerPattern.MatchString(p.Container) {
 			return cmd, invalidReadQuery("container must be a container name or ID")
