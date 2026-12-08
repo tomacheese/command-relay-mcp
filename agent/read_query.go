@@ -35,21 +35,22 @@ const (
 )
 
 const (
-	readQueryGitStatus     = "git_status"
-	readQueryGitDiff       = "git_diff"
-	readQueryGitLog        = "git_log"
-	readQueryDockerPS      = "docker_ps"
-	readQueryDockerInspect = "docker_inspect"
-	readQueryDockerLogs    = "docker_logs"
-	readQuerySystemdStatus = "systemd_status"
-	readQuerySystemdUnits  = "systemd_units"
-	readQueryJournal       = "journal_query"
-	readQueryTmuxSessions  = "tmux_sessions"
-	readQueryTmuxPanes     = "tmux_panes"
-	readQueryTmuxCapture   = "tmux_capture"
-	readQueryGitHubRepo    = "github_repo"
-	readQueryGitHubIssue   = "github_issue"
-	readQueryGitHubPull    = "github_pull_request"
+	readQueryGitStatus      = "git_status"
+	readQueryGitDiff        = "git_diff"
+	readQueryGitLog         = "git_log"
+	readQueryDockerPS       = "docker_ps"
+	readQueryDockerInspect  = "docker_inspect"
+	readQueryDockerLogs     = "docker_logs"
+	readQuerySystemdStatus  = "systemd_status"
+	readQuerySystemdUnits   = "systemd_units"
+	readQueryJournal        = "journal_query"
+	readQueryScheduledTasks = "scheduled_tasks"
+	readQueryTmuxSessions   = "tmux_sessions"
+	readQueryTmuxPanes      = "tmux_panes"
+	readQueryTmuxCapture    = "tmux_capture"
+	readQueryGitHubRepo     = "github_repo"
+	readQueryGitHubIssue    = "github_issue"
+	readQueryGitHubPull     = "github_pull_request"
 )
 
 var (

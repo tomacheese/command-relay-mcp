@@ -66,6 +66,11 @@ type journalQueryInput struct {
 	Order    string `json:"order,omitempty"`
 }
 
+type scheduledTasksInput struct {
+	DeviceID string `json:"device_id"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
 type tmuxSessionInput struct {
 	DeviceID string `json:"device_id"`
 	Session  string `json:"session"`
@@ -129,6 +134,9 @@ func registerReadQueryTools(server *mcp.Server, reg *Registry) {
 	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) for one user systemd unit from an RFC3339 timestamp within the last 30 days (default 1h ago). By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first; has_more reports that the page was filled. A truncated page has no next_cursor: retry with fewer lines. Cursor and order oldest are unsupported on a Windows Agent.", func(in journalQueryInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order}
 	})
+	addReadQueryTool(server, reg, "scheduled_tasks", "List Windows Task Scheduler tasks (Windows Agents only; other Agents answer unsupported). stdout is JSON: per task name, path, state, enabled, last_run_time and next_run_time (null when the task never ran or has no next run), last_result and last_result_hex. limit is 1 to 1000 (default 500), tasks are sorted by path. visible_count is the number of tasks the Agent's account can see, unreadable_folders and unreadable_tasks count what could not be read, and tasks hidden from the account by ACLs are not counted, so no total is available. Task actions and command lines are never returned. An Agent that predates this tool answers invalid_request: operation is not supported.", func(in scheduledTasksInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "scheduled_tasks", Limit: in.Limit}
+	})
 	addReadQueryTool(server, reg, "tmux_sessions", "List existing tmux sessions without starting a server.", func(in readQueryInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "tmux_sessions"}
 	})
@@ -180,6 +188,8 @@ func readQueryDeviceID(value any) string {
 	case systemdUnitInput:
 		return in.DeviceID
 	case journalQueryInput:
+		return in.DeviceID
+	case scheduledTasksInput:
 		return in.DeviceID
 	case tmuxSessionInput:
 		return in.DeviceID
