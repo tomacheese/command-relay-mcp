@@ -119,7 +119,9 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	tmuxHandlers := agent.NewTmuxHandlers()
 	updateHandlers := agent.NewUpdateHandlers(updater)
 	hostProcessHandlers := agent.NewHostProcessHandlers()
-	hostHandlers := agent.NewHostHandlers()
+	hostHandlers := agent.NewHostHandlers(func() (docker, tmux *bool) {
+		return detectDockerTmux(runtime.GOOS, exec.LookPath)
+	})
 
 	d := agent.NewDispatcher()
 	d.Handle(proto.MethodExecutionList, execHandlers.List)

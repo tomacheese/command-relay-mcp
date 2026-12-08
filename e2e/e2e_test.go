@@ -147,6 +147,7 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	_, dockerErr := exec.LookPath("docker")
 	_, tmuxErr := exec.LookPath("tmux")
 	hasDocker, hasTmux := dockerErr == nil, tmuxErr == nil
+	d.Handle(proto.MethodHostOverview, agent.NewHostHandlers(func() (*bool, *bool) { return &hasDocker, &hasTmux }).Overview)
 	caps := proto.Capabilities{CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true, Docker: &hasDocker, Tmux: &hasTmux,
 		Tools: map[string]proto.ToolSupport{
 			"command_read": {Supported: sandboxSupported, Reason: "e2e sandbox reason"},

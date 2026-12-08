@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"testing"
 
@@ -57,7 +58,7 @@ func TestHostOverviewReturnsCollectorResult(t *testing.T) {
 	want := proto.HostOverviewResult{OS: "windows", Arch: "amd64", OSName: "Windows 11"}
 	collectHostOverview = func() (proto.HostOverviewResult, *proto.RPCError) { return want, nil }
 
-	got, rpcErr := NewHostHandlers().Overview(context.Background(), nil)
+	got, rpcErr := NewHostHandlers(nil).Overview(context.Background(), nil)
 	if rpcErr != nil {
 		t.Fatalf("Overview error: %+v", rpcErr)
 	}
@@ -66,12 +67,70 @@ func TestHostOverviewReturnsCollectorResult(t *testing.T) {
 	}
 }
 
-func TestHostOverviewIsUnsupportedOffWindows(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has a real collector")
+func TestHostOverviewIsUnsupportedOnPlatformsWithoutACollector(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
+		t.Skip(runtime.GOOS + " has a real collector")
 	}
-	_, rpcErr := NewHostHandlers().Overview(context.Background(), nil)
+	_, rpcErr := NewHostHandlers(nil).Overview(context.Background(), nil)
 	if rpcErr == nil || rpcErr.Code != proto.ErrUnsupported {
 		t.Fatalf("Overview error = %+v, want code %q", rpcErr, proto.ErrUnsupported)
+	}
+}
+
+func stubHostCollector(t *testing.T, result proto.HostOverviewResult) {
+	t.Helper()
+	old := collectHostOverview
+	t.Cleanup(func() { collectHostOverview = old })
+	collectHostOverview = func() (proto.HostOverviewResult, *proto.RPCError) { return result, nil }
+}
+
+func TestHostOverviewAddsHostnameAndAvailability(t *testing.T) {
+	stubHostCollector(t, proto.HostOverviewResult{OS: "linux", Arch: "amd64"})
+	yes, no := true, false
+
+	out, rpcErr := NewHostHandlers(func() (*bool, *bool) { return &yes, &no }).Overview(context.Background(), nil)
+	if rpcErr != nil {
+		t.Fatalf("Overview error: %+v", rpcErr)
+	}
+	got := out.(proto.HostOverviewResult)
+	wantName, err := os.Hostname()
+	if err != nil {
+		t.Skipf("no hostname on this host: %v", err)
+	}
+	if got.Hostname != wantName {
+		t.Errorf("Hostname = %q, want %q", got.Hostname, wantName)
+	}
+	if got.Docker == nil || !*got.Docker || got.Tmux == nil || *got.Tmux {
+		t.Errorf("Docker/Tmux = %v/%v, want true/false", got.Docker, got.Tmux)
+	}
+}
+
+func TestHostOverviewNilAvailabilityLeavesDockerAndTmuxUnset(t *testing.T) {
+	stubHostCollector(t, proto.HostOverviewResult{OS: "linux", Arch: "amd64"})
+
+	out, rpcErr := NewHostHandlers(nil).Overview(context.Background(), nil)
+	if rpcErr != nil {
+		t.Fatalf("Overview error: %+v", rpcErr)
+	}
+	if got := out.(proto.HostOverviewResult); got.Docker != nil || got.Tmux != nil {
+		t.Fatalf("Docker/Tmux = %v/%v, want nil/nil", got.Docker, got.Tmux)
+	}
+}
+
+func TestHostOverviewPropagatesCollectorError(t *testing.T) {
+	old := collectHostOverview
+	t.Cleanup(func() { collectHostOverview = old })
+	collectHostOverview = func() (proto.HostOverviewResult, *proto.RPCError) {
+		return proto.HostOverviewResult{}, &proto.RPCError{Code: proto.ErrUnsupported, Message: "nope"}
+	}
+	called := false
+	avail := func() (*bool, *bool) { called = true; return nil, nil }
+
+	_, rpcErr := NewHostHandlers(avail).Overview(context.Background(), nil)
+	if rpcErr == nil || rpcErr.Code != proto.ErrUnsupported || rpcErr.Message != "nope" {
+		t.Fatalf("Overview error = %+v, want unsupported/nope", rpcErr)
+	}
+	if called {
+		t.Error("availability was probed although the collector failed")
 	}
 }
