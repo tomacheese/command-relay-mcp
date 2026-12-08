@@ -23,7 +23,7 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 - **Scheduled tasks (Windows only):** `scheduled_tasks` lists Task Scheduler tasks through the Task Scheduler COM API. `stdout` is JSON with, per task, `name`, `path`, `state` (`unknown`, `disabled`, `queued`, `ready`, `running`), `enabled`, `last_run_time`, `next_run_time` (RFC3339 UTC, `null` when the task never ran or has no next run), `last_result` and `last_result_hex`. `limit` is 1 to 1000 (default 500) and tasks are sorted by path. Only metadata is returned, never task actions or command lines. The Agent sees only the tasks its account may read, so a SYSTEM Agent sees more than a standard-user Agent: `visible_count` is the number of tasks seen, `unreadable_folders` and `unreadable_tasks` count what could not be read, and tasks hidden by ACLs are not counted because the API gives no total. Other Agents return an unsupported error.
 - **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. `tmux_panes` lists each pane's ID, window name, current command, current working directory, and a trailing dead flag (`0` for a live pane, `1` for a pane whose program has exited under `remain-on-exit`). They return an unsupported error on a Windows Agent.
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
-- **Host:** `host_overview` returns a device's OS name and version, uptime, physical memory and local disk space in one call (see [Host overview](#host-overview)).
+- **Host:** `host_overview` returns a device's OS, hostname, uptime, load average, physical memory, local disk space and Docker/tmux availability in one call (see [Host overview](#host-overview)).
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
@@ -37,15 +37,18 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 
 ### Host overview
 
-`host_overview` takes only `device_id` and replaces several separate `command_exec` reads. It is currently implemented for Windows Agents; any other Agent returns an unsupported error. It reads the OS directly (no shell, no elevation; the result is the same for a service running as SYSTEM and for a standard user) and returns:
+`host_overview` takes only `device_id` and replaces several separate `command_exec` reads. It is implemented for Linux and Windows Agents; any other Agent returns an unsupported error, and an Agent that predates the tool answers `invalid_request: unknown method: host.overview`. It reads the OS directly and never runs `df`, `free`, `uptime` or any other command (`/proc`, `/etc/os-release` and `statfs` on Linux; Win32 calls on Windows, with no elevation, so the result is the same for a service running as SYSTEM and for a standard user) and returns:
 
-- `os`, `arch`: the Agent's `GOOS` and `GOARCH`.
-- `os_name`, `os_version`: for example `Windows 11` and `10.0.26200`. The name is derived from the build number and product type (build 22000 or later is Windows 11; a server edition is `Windows Server`), because the registry `ProductName` still says Windows 10 on Windows 11.
-- `uptime_seconds`: from `GetTickCount64`. It includes time spent asleep or hibernating, and with Fast Startup a shutdown does not reset it; only a restart does.
-- `memory`: `total_bytes` and `available_bytes` of physical memory.
-- `disks`: one entry per lettered fixed drive with `path` (for example `C:\`), `total_bytes` and `free_bytes`. Network and removable drives are skipped, because a network drive can block on an unresponsive server. `free_bytes` is the space available to the Agent's user, which a disk quota can make smaller than the volume's free space.
+- `os`, `arch`, `hostname`: the Agent's `GOOS` and `GOARCH` and its host name.
+- `os_name`, `os_version`: on Windows, for example `Windows 11` and `10.0.26200`; the name is derived from the build number and product type (build 22000 or later is Windows 11; a server edition is `Windows Server`), because the registry `ProductName` still says Windows 10 on Windows 11. On Linux they are `NAME` and `VERSION_ID` from `/etc/os-release`, for example `Ubuntu` and `24.04`; a rolling distribution has no `VERSION_ID`, so `os_version` is omitted there.
+- `uptime_seconds`: on Linux from `/proc/uptime`. On Windows from `GetTickCount64`, which includes time spent asleep or hibernating, and with Fast Startup a shutdown does not reset it; only a restart does.
+- `load_average` (`one`, `five`, `fifteen`): Linux only; Windows has no load average.
+- `memory`: `total_bytes` and `available_bytes` of physical memory (`MemTotal` and `MemAvailable` on Linux).
+- `disks`: one entry per local volume with `path`, `fs_type` (Linux only), `total_bytes` and `free_bytes`. `free_bytes` is the space available to the Agent's user, the figure `df` shows as `Avail`, which a disk quota can make smaller than the volume's free space. On Windows there is one entry per lettered fixed drive (for example `C:\`); network and removable drives are skipped, because a network drive can block on an unresponsive server. On Linux `path` is the mount point: kernel pseudo filesystems and `squashfs` images are left out and bind mounts of one device appear once, but `tmpfs` and `overlay` are included, so filter on `fs_type` if you do not want them.
+- `disks_incomplete`: `true` when a Linux mount did not answer within 5 seconds (typically a dead network share) and is missing from `disks`; the other fields are still returned. A mount whose earlier probe is still stuck is not probed again, so repeated calls do not pile up blocked probes.
+- `docker`, `tmux`: whether the executables are on the Agent's `PATH`, checked on every call (`tmux` is always `false` on Windows).
 
-A field the Agent cannot provide is omitted, not zero-filled. The tool is read-only, so `batch_call` accepts it as a fan-out.
+A field the Agent cannot provide is omitted, not zero-filled, so a missing `load_average` means "unknown" and `uptime_seconds: 0` means a host that has just booted. The tool is read-only, so `batch_call` accepts it as a fan-out. Like the other read-only tools it is not an access-control boundary: the hostname and mount points it returns are also readable through `command_exec`.
 
 ## Filesystem tools
 

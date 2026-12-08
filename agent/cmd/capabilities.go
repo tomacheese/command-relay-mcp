@@ -2,24 +2,29 @@ package main
 
 import "command-relay-mcp/internal/proto"
 
-// buildCapabilities assembles the hello capabilities. Docker and tmux are
-// looked up on PATH because the read-only tools run them by bare name.
-// tmux is never reported on Windows: its handlers always return unsupported
-// there, so a tmux.exe on PATH must not advertise it.
-// updateDisabledReason is empty when auto-update is on.
-func buildCapabilities(goos string, sandboxSupported bool, sandboxReason, updateDisabledReason string, lookPath func(string) (string, error)) proto.Capabilities {
+// detectDockerTmux looks docker and tmux up on PATH because the read-only
+// tools run them by bare name. tmux is never reported on Windows: its handlers
+// always return unsupported there, so a tmux.exe on PATH must not advertise it.
+func detectDockerTmux(goos string, lookPath func(string) (string, error)) (docker, tmux *bool) {
 	found := func(name string) *bool {
 		_, err := lookPath(name)
 		ok := err == nil
 		return &ok
 	}
-	tmux := found("tmux")
+	tmux = found("tmux")
 	if goos == "windows" {
 		*tmux = false
 	}
+	return found("docker"), tmux
+}
+
+// buildCapabilities assembles the hello capabilities.
+// updateDisabledReason is empty when auto-update is on.
+func buildCapabilities(goos string, sandboxSupported bool, sandboxReason, updateDisabledReason string, lookPath func(string) (string, error)) proto.Capabilities {
+	docker, tmux := detectDockerTmux(goos, lookPath)
 	caps := proto.Capabilities{
 		CommandExec: true, CommandRead: sandboxSupported, Process: true, Filesystem: true,
-		Docker: found("docker"), Tmux: tmux,
+		Docker: docker, Tmux: tmux,
 		Tools: buildToolSupport(goos, sandboxSupported, sandboxReason, updateDisabledReason, lookPath),
 	}
 	if !sandboxSupported {

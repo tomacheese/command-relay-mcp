@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 
 	"command-relay-mcp/internal/proto"
 )
@@ -22,16 +23,30 @@ const (
 // collector.
 var collectHostOverview = platformHostOverview
 
-type HostHandlers struct{}
+// HostAvailability reports whether the docker and tmux executables are
+// currently found on PATH (tmux is never reported on Windows).
+type HostAvailability func() (docker, tmux *bool)
 
-func NewHostHandlers() *HostHandlers { return &HostHandlers{} }
+type HostHandlers struct {
+	avail HostAvailability
+}
+
+// NewHostHandlers returns the host.overview handler. A nil avail leaves the
+// docker and tmux fields out of the result.
+func NewHostHandlers(avail HostAvailability) *HostHandlers { return &HostHandlers{avail: avail} }
 
 // Overview implements host.overview: a read-only snapshot of the host's OS,
-// uptime, memory and local disks.
+// hostname, uptime, load, memory, local disks and docker/tmux availability.
 func (h *HostHandlers) Overview(ctx context.Context, raw json.RawMessage) (any, *proto.RPCError) {
 	result, rpcErr := collectHostOverview()
 	if rpcErr != nil {
 		return nil, rpcErr
+	}
+	if name, err := os.Hostname(); err == nil {
+		result.Hostname = name
+	}
+	if h.avail != nil {
+		result.Docker, result.Tmux = h.avail()
 	}
 	return result, nil
 }

@@ -269,14 +269,31 @@ type UpdateCheckResult struct {
 type HostOverviewResult struct {
 	OS   string `json:"os"`
 	Arch string `json:"arch"`
-	// OSName is a product family such as "Windows 11"; OSVersion is the
-	// dotted version, which on Windows ends in the build number.
+	// OSName is a product family such as "Windows 11" or "Ubuntu"; OSVersion
+	// is the version, which on Windows is the dotted version ending in the
+	// build number and on Linux the os-release VERSION_ID.
 	OSName    string `json:"os_name,omitempty"`
 	OSVersion string `json:"os_version,omitempty"`
+	Hostname  string `json:"hostname,omitempty"`
 	// UptimeSeconds is a pointer so that an uptime of 0 is not omitted.
-	UptimeSeconds *uint64     `json:"uptime_seconds,omitempty"`
-	Memory        *HostMemory `json:"memory,omitempty"`
-	Disks         []HostDisk  `json:"disks,omitempty"`
+	UptimeSeconds *uint64          `json:"uptime_seconds,omitempty"`
+	LoadAverage   *HostLoadAverage `json:"load_average,omitempty"`
+	Memory        *HostMemory      `json:"memory,omitempty"`
+	Disks         []HostDisk       `json:"disks,omitempty"`
+	// DisksIncomplete is true when a mount did not answer in time and is
+	// missing from Disks.
+	DisksIncomplete bool `json:"disks_incomplete,omitempty"`
+	// Docker and Tmux report whether the executables are currently on the
+	// Agent's PATH (Tmux is never true on Windows).
+	Docker *bool `json:"docker,omitempty"`
+	Tmux   *bool `json:"tmux,omitempty"`
+}
+
+// HostLoadAverage is the 1, 5 and 15 minute load average.
+type HostLoadAverage struct {
+	One     float64 `json:"one"`
+	Five    float64 `json:"five"`
+	Fifteen float64 `json:"fifteen"`
 }
 
 // HostMemory is physical memory in bytes.
@@ -285,11 +302,13 @@ type HostMemory struct {
 	AvailableBytes uint64 `json:"available_bytes"`
 }
 
-// HostDisk is one local volume. Path is the drive root on Windows (`C:\`).
-// FreeBytes is the space available to the Agent's user, which a quota can
-// make smaller than the volume's free space.
+// HostDisk is one local volume. Path is the drive root on Windows (`C:\`)
+// and the mount point on Linux. FSType is omitted when the platform does not
+// report it. FreeBytes is the space available to the Agent's user, which a
+// quota can make smaller than the volume's free space.
 type HostDisk struct {
 	Path       string `json:"path"`
+	FSType     string `json:"fs_type,omitempty"`
 	TotalBytes uint64 `json:"total_bytes"`
 	FreeBytes  uint64 `json:"free_bytes"`
 }

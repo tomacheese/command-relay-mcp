@@ -121,3 +121,63 @@ func TestBatchCallAcceptsHostOverviewFanOut(t *testing.T) {
 		}
 	}
 }
+
+func linuxHostOverviewFixture() proto.HostOverviewResult {
+	uptime := uint64(0)
+	docker, tmux := true, false
+	return proto.HostOverviewResult{
+		OS: "linux", Arch: "amd64", OSName: "Ubuntu", OSVersion: "24.04", Hostname: "pine",
+		UptimeSeconds:   &uptime,
+		LoadAverage:     &proto.HostLoadAverage{One: 0.5, Five: 0.25, Fifteen: 0.125},
+		Memory:          &proto.HostMemory{TotalBytes: 16777216, AvailableBytes: 8388608},
+		Disks:           []proto.HostDisk{{Path: "/", FSType: "ext4", TotalBytes: 1000, FreeBytes: 400}},
+		DisksIncomplete: true,
+		Docker:          &docker,
+		Tmux:            &tmux,
+	}
+}
+
+func TestHostOverviewToolRoundTripsLinuxFields(t *testing.T) {
+	e := newBatchEnv(t)
+	e.addDevice("linux", func(deviceID string, req proto.Request) (json.RawMessage, *proto.RPCError, bool) {
+		raw, err := json.Marshal(linuxHostOverviewFixture())
+		if err != nil {
+			panic(err)
+		}
+		return raw, nil, true
+	})
+
+	res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "host_overview", Arguments: map[string]any{"device_id": "linux"}})
+	if err != nil || res.IsError {
+		t.Fatalf("host_overview: err=%v res=%+v", err, res)
+	}
+	var got proto.HostOverviewResult
+	if err := unmarshalStructured(res.StructuredContent, &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := linuxHostOverviewFixture(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("result = %+v, want %+v", got, want)
+	}
+	if got.UptimeSeconds == nil || *got.UptimeSeconds != 0 {
+		t.Fatalf("uptime_seconds 0 was lost: %v", got.UptimeSeconds)
+	}
+}
+
+func TestHostOverviewToolOmitsFieldsTheAgentOmitted(t *testing.T) {
+	e := newBatchEnv(t)
+	e.addDevice("a", func(deviceID string, req proto.Request) (json.RawMessage, *proto.RPCError, bool) {
+		return json.RawMessage(`{"os":"windows","arch":"amd64","docker":false,"tmux":false}`), nil, true
+	})
+
+	res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "host_overview", Arguments: map[string]any{"device_id": "a"}})
+	if err != nil || res.IsError {
+		t.Fatalf("host_overview: err=%v res=%+v", err, res)
+	}
+	fields, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("structured content = %T, want an object", res.StructuredContent)
+	}
+	if len(fields) != 4 || fields["os"] != "windows" || fields["arch"] != "amd64" || fields["docker"] != false || fields["tmux"] != false {
+		t.Fatalf("structured content = %v, want exactly os, arch, docker and tmux", fields)
+	}
+}
