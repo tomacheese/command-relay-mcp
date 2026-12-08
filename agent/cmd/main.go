@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -145,8 +146,10 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodFileMove, fileHandlers.Move)
 	d.Handle(proto.MethodFileDelete, fileHandlers.Delete)
 	d.Handle(proto.MethodDirectoryCreate, fileHandlers.CreateDirectory)
+	d.Handle(proto.MethodFileSearch, fileHandlers.Search)
+	d.Handle(proto.MethodContentGrep, fileHandlers.Grep)
 
-	caps := buildCapabilities(sandboxSupported, sandboxReason, exec.LookPath)
+	caps := buildCapabilities(runtime.GOOS, sandboxSupported, sandboxReason, exec.LookPath)
 	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater)
 
 	log.Printf("agent: connecting to %s as device %q", cfg.GatewayURL, cfg.DeviceID)

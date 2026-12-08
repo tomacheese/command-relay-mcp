@@ -58,6 +58,27 @@ The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carr
 - A snapshot that is idle for 5 minutes, already finished, or lost to an Agent restart fails with `snapshot_expired`; start a new one and compare `sha256`. An Agent holds at most 16 snapshots.
 - On a Windows Agent an open snapshot blocks `file_write` (truncate mode), `file_move` and `file_delete` of that file until the snapshot ends.
 
+### Search tools
+
+`file_search` and `content_grep` locate files and lines without a hand-built `find` / `grep` / `rg` command. Both are read-only (so `batch_call` fan-out accepts them), take typed selectors only, and never run a shell. Like the other file tools they can read anything the Agent's user can read; `root` is not fenced to a directory, so they are not an access-control boundary. An older Agent answers them with `invalid_request: unknown method: file.search` (or `content.grep`).
+
+- `file_search` (`root`, `name_pattern`, optional `max_results`): regular files whose base name matches a `path.Match` glob (`*`, `?`, `[...]`, case-sensitive). `max_results` is 1 to 1000 (default 100). Hidden files and files a `.gitignore` would exclude are included. Each match has an absolute `path`, `size` and `mod_time`.
+- `content_grep` (`root`, `pattern`, optional `glob`, `backend`, `max_matches`, `max_bytes_scanned`): lines matching a regular expression, as `path`, 1-based `line` and `text` (cut to 512 bytes at a rune boundary, `text_truncated` says so). `max_matches` is 1 to 1000 (default 100) and `max_bytes_scanned` is 1 to 1 GiB (default 64 MiB). `glob` restricts the base names searched and accepts only `*`, `?`, `[...]` and literals; `/`, `\`, `{`, `}` and `!` are rejected. Write the pattern in the syntax common to Go RE2 and Rust regex, because both backends run it.
+- Both tools skip unreadable directories and symlinks below `root` (a symlinked `root` itself is resolved), and `content_grep` also skips binary files (a NUL byte) and unreadable files; none of these is an error. Results are bounded: `truncated` is `true` and `truncated_by` names the cap that stopped the search (`max_results`, `max_matches`, `max_bytes_scanned`, `entries_visited` for the walk limit of 200000 entries, or `timeout` after 20 seconds). The results found before the cap are still returned.
+
+`content_grep` has two backends, chosen with `backend`, and the result's `backend` field names the one that ran: `auto` (the default) uses ripgrep when the Agent finds `rg` on its `PATH` and otherwise the built-in matcher, `ripgrep` requires ripgrep and returns `unsupported` instead of falling back, and `builtin` always uses the built-in matcher. The result fields are identical for both; the search behavior is not:
+
+| Behavior | `builtin` | `ripgrep` |
+|---|---|---|
+| `.gitignore` and other ignore files | Not read; ignored files are searched | Honored (`.gitignore` only inside a git work tree, plus `.ignore`, `.rgignore`, parent directories and the global gitignore); the user's ripgrep config file is ignored |
+| Hidden files and directories | Searched | Skipped |
+| `glob` | Plain base-name filter | ripgrep override: also includes ignored and hidden files whose name matches |
+| `max_bytes_scanned` | Hard cap: reading stops exactly at the cap | Best effort: ripgrep reports bytes only for files with a match while running, so it cannot stop a long run over non-matching files early; the 20-second `timeout` is its hard bound |
+| A line over 1 MiB | Ends the scan of that file | The line is dropped; a match whose JSON event exceeds 8 MiB (for example a line with very many matches) is dropped too |
+| Order of results | Directory walk order (lexical per directory) | Ascending path (`--sort path`); not guaranteed to equal the built-in order |
+
+Choose `builtin` when the answer must not depend on ignore or hidden-file rules or the scan cap must be strict, and `auto` or `ripgrep` for speed on large trees. The Agent runs the first `rg` on its `PATH` with a fixed argument vector (the caller cannot add flags), the same trust assumption as the `git`, `docker` and `tmux` read-only tools.
+
 ## tmux input tools
 
 Three tools drive interactive tmux sessions without hand-built `tmux send-keys` shell commands. Unlike the read-only tools they change state, and `tmux_send` types into a pane with the same authority as `command_exec`, so it is not an access-control boundary. They return an unsupported error on a Windows Agent.
@@ -96,6 +117,16 @@ A synchronous `command_exec` holds the MCP request open until the command exits 
 Poll `execution_get` with `include_output: true` to follow the command. Its `process` block reports `state` (`running`, `exited`, or `unavailable` once the Agent no longer holds the process) and `exit_code`, and returns `stdout`/`stderr` from `stdout_offset`/`stderr_offset` (default 0), at most `max_bytes` each. Pass the returned `next_stdout_offset`/`next_stderr_offset` back on the next call and no byte is delivered twice. A chunk does not end inside a UTF-8 character that is still arriving or cut by `max_bytes`: the incomplete bytes are left for the next poll (unless `max_bytes` is smaller than one character, in which case the partial bytes are returned so the poll still advances), so `next_*_offset` can be a few bytes short of the end of the chunk, and they are delivered as they are once the process has exited. `stdout_dropped_bytes`/`stderr_dropped_bytes` count bytes that were already evicted from the Agent's output buffer (`STDOUT_BUFFER_BYTES`/`STDERR_BUFFER_BYTES`) before they were read. The command is finished and its output is whole when `output_complete` is `true`: `state` is `exited`, `has_more_output` is `false`, and the buffers never evicted a byte. Once any byte has been evicted `output_complete` stays `false` for good, even for a poll whose own dropped-byte counts are zero.
 
 Output stays readable for `FINISHED_PROCESS_TTL` after the process exits, and the history row for `HISTORY_RETENTION` after it finished (after it started, if it never finished and the Agent no longer holds the process); a running command always keeps its row. While the process is still known, `execution_get` reports `ended_at` and `exit_code` from the process even if the history row has not caught up yet. Both retention periods are reported as `output_retention_seconds` and `history_retention_seconds` in the async start result and the `process` block. Use a Gateway and Agent of the same version: an Agent that predates this feature ignores `async` and runs the command synchronously.
+
+## Waiting instead of polling
+
+`execution_wait` and `tmux_wait` block inside one call until a condition holds, so a client that cannot be re-invoked by a server notification does not have to poll `execution_get` or `tmux_capture` every few seconds. Polling keeps working unchanged; these tools are an alternative. Both are read-only, work with any Agent version, and need a Gateway that has them.
+
+- **`timeout_ms` is required and capped at 50000 (50 seconds).** A larger value is lowered to the cap, and a missing, zero, or negative value is rejected. Every result has `waited_ms`, the time the call actually took.
+- **A timeout is a normal result, not an error.** It carries the current state so the caller can decide whether to wait again. A wait never kills the process or sends a key.
+- `execution_wait` (`device_id`, `execution_id`, `timeout_ms`) returns the execution as `execution_get` does, plus `finished` (the execution has an end time, with `exit_code` and `ended_at` in `execution`) and `timed_out` (the call reached its limit while the process was still running). If neither is true, the Agent no longer holds the process although the history row has no end. It returns no output: read it with `execution_get` and `include_output: true` afterwards.
+- `tmux_wait` (`device_id`, `pane_id`, `pattern`, `timeout_ms`, optional `lines`) returns `matched` once the plain substring `pattern` (1 to 1024 bytes) is in the newest `lines` lines of the pane (default 100, at most 500, as in `tmux_capture`), or `timed_out` with the latest `capture` at the limit. Text already in the pane counts, so it can match at once, and a capture marked `stdout_truncated` can hide text. A failed capture, such as a missing pane, returns at once with `matched` and `timed_out` both `false` and the capture's own `exit_code`. The Gateway polls the pane every 500 ms. A Windows Agent returns the same unsupported error as `tmux_capture`.
+- The Gateway serves MCP statelessly, so it does not learn that a client gave up: an abandoned wait runs until its limit, at most 50 seconds.
 
 ## 🚀 Installation
 

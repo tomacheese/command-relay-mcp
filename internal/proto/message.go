@@ -39,6 +39,8 @@ const (
 	MethodFileMove         = "file.move"
 	MethodFileDelete       = "file.delete"
 	MethodDirectoryCreate  = "directory.create"
+	MethodFileSearch       = "file.search"
+	MethodContentGrep      = "content.grep"
 	MethodTmuxSend         = "tmux.send"
 	MethodTmuxNewSession   = "tmux.new_session"
 	MethodTmuxKillSession  = "tmux.kill_session"

@@ -168,8 +168,10 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerHostProcessTools(server, reg)
 	registerExecutionTools(server, reg)
 	registerFilesystemTools(server, reg)
+	registerSearchTools(server, reg)
 	registerReadQueryTools(server, reg)
 	registerTmuxTools(server, reg)
+	registerWaitTools(server, reg)
 	registerUpdateTools(server, reg)
 	registerBatchTool(server, reg)
 
