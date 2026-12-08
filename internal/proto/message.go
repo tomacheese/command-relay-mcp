@@ -36,6 +36,7 @@ const (
 	MethodFileList         = "file.list"
 	MethodFileWrite        = "file.write"
 	MethodFileUpload       = "file.upload"
+	MethodFileDownload     = "file.download"
 	MethodFileMove         = "file.move"
 	MethodFileDelete       = "file.delete"
 	MethodDirectoryCreate  = "directory.create"
@@ -120,6 +121,10 @@ const MaxFileReadBytes int64 = 8 << 20 // 8 MiB
 // a base64 chunk must stay well below that, unlike a file.read response, which
 // the limit does not cover.
 const MaxFileUploadChunkBytes int64 = 2 << 20 // 2 MiB
+
+// MaxFileDownloadChunkBytes caps the decoded (pre-compression, pre-base64)
+// bytes of one file.download chunk.
+const MaxFileDownloadChunkBytes int64 = 2 << 20 // 2 MiB
 
 // Capabilities mirrors the "capabilities" object of the hello message.
 type Capabilities struct {

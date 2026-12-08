@@ -478,6 +478,64 @@ func TestMCPServer_FileUploadForwardsParamsAndReturnsResult(t *testing.T) {
 	}
 }
 
+func TestMCPServer_FileDownloadForwardsParamsAndReturnsResult(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "file_download" && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
+			t.Fatalf("file_download annotations = %+v, want ReadOnlyHint", tool.Annotations)
+		}
+	}
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "file_download", Arguments: map[string]any{
+		"device_id": "pine", "path": "/tmp/big", "download_id": "d1", "offset": 4, "max_bytes": 3, "encoding": "gzip",
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("file_download: err=%v res=%+v", err, res)
+	}
+	var got agent.FileDownloadParams
+	if err := json.Unmarshal(d.lastFileDownloadParams, &got); err != nil {
+		t.Fatalf("unmarshal forwarded params %s: %v", d.lastFileDownloadParams, err)
+	}
+	if got.Path != "/tmp/big" || got.DownloadID != "d1" || got.Offset == nil || *got.Offset != 4 || got.MaxBytes == nil || *got.MaxBytes != 3 || got.Encoding != "gzip" {
+		t.Fatalf("forwarded params = %s", d.lastFileDownloadParams)
+	}
+	var out agent.FileDownloadResult
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal result %s: %v", raw, err)
+	}
+	if out.DownloadID != "d1" || out.Size != 9 || out.SHA256 != "s" || out.Chunk == nil || out.Chunk.Encoding != "gzip" || out.Chunk.Length != 3 || !out.Chunk.HasMore {
+		t.Fatalf("result = %+v", out)
+	}
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "file_download", Arguments: map[string]any{"device_id": "pine", "path": "/tmp/big"}})
+	if err != nil || res.IsError {
+		t.Fatalf("file_download start: err=%v res=%+v", err, res)
+	}
+	if string(d.lastFileDownloadParams) != `{"path":"/tmp/big"}` {
+		t.Fatalf("forwarded start params = %s, want only path", d.lastFileDownloadParams)
+	}
+}
+
 func TestMCPServer_AcceptsRequestWithNoCredentials(t *testing.T) {
 	reg := NewRegistry()
 	handler := NewMCPHTTPHandlerNoAuth(reg)
@@ -569,15 +627,16 @@ func TestNewMCPMux_UnrelatedPathGets404(t *testing.T) {
 }
 
 type testDialedDevice struct {
-	ws                   *websocket.Conn
-	lastClientContextID  string
-	lastFileReadParams   json.RawMessage
-	lastFileUploadParams json.RawMessage
-	lastTmuxMethod       string
-	lastTmuxParams       string
-	lastReadQueryParams  string
-	lastCommandParams    json.RawMessage
-	lastExecGetParams    json.RawMessage
+	ws                     *websocket.Conn
+	lastClientContextID    string
+	lastFileReadParams     json.RawMessage
+	lastFileUploadParams   json.RawMessage
+	lastFileDownloadParams json.RawMessage
+	lastTmuxMethod         string
+	lastTmuxParams         string
+	lastReadQueryParams    string
+	lastCommandParams      json.RawMessage
+	lastExecGetParams      json.RawMessage
 }
 
 func newTestDialedDevice(t *testing.T, wsURL, deviceID string) *testDialedDevice {
@@ -636,6 +695,9 @@ func (d *testDialedDevice) serve() {
 		case proto.MethodFileUpload:
 			d.lastFileUploadParams = req.Params
 			resp.Result = json.RawMessage(`{"received":4,"chunk_sha256":"c","sha256":"s","committed":true}`)
+		case proto.MethodFileDownload:
+			d.lastFileDownloadParams = req.Params
+			resp.Result = json.RawMessage(`{"download_id":"d1","size":9,"mtime":"2026-12-08T00:00:00Z","sha256":"s","chunk":{"offset":4,"length":3,"encoding":"gzip","content_base64":"eA==","chunk_sha256":"c","has_more":true}}`)
 		case proto.MethodFileRead:
 			d.lastFileReadParams = req.Params
 			resp.Result = json.RawMessage(`{"content_base64":"aGVsbG8=","size":5}`)

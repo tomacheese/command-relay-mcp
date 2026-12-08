@@ -437,7 +437,7 @@ func TestBatchCall_ListsAlongsideEveryExistingTool(t *testing.T) {
 		"devices_list", "device_ping", "device_update_check", "host_overview", "command_exec", "command_read",
 		"process_start", "process_read", "process_write", "process_wait", "process_terminate", "process_list",
 		"execution_list", "execution_get", "execution_wait",
-		"file_read", "file_stat", "file_list", "file_write", "file_upload", "file_move", "file_delete", "directory_create",
+		"file_read", "file_stat", "file_list", "file_write", "file_upload", "file_download", "file_move", "file_delete", "directory_create",
 		"file_search", "content_grep",
 		"git_status", "git_diff", "git_log", "github_repo", "github_issue", "github_pull_request",
 		"docker_ps", "docker_inspect", "docker_logs", "systemd_status", "systemd_units", "journal_query", "scheduled_tasks",
