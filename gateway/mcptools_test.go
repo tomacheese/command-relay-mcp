@@ -205,8 +205,8 @@ func TestMCPServer_ReadQueryToolsAreReadOnlyAndRouteToAgent(t *testing.T) {
 			}
 		}
 	}
-	if readToolCount != 15 {
-		t.Fatalf("read query tools = %d, want 15", readToolCount)
+	if readToolCount != 16 {
+		t.Fatalf("read query tools = %d, want 16", readToolCount)
 	}
 
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{
