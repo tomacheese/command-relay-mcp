@@ -32,8 +32,10 @@ const (
 func evtClose(handle uintptr) { procEvtClose.Call(handle) }
 
 // queryChannelEvents returns up to limit events of channel matching xpath,
-// newest first, rendered through formatEventXML.
-func queryChannelEvents(ctx context.Context, channel, xpath string, limit int) ([]eventLine, error) {
+// rendered through formatEventXML: oldest first when forward, newest first
+// otherwise. Events for which skip returns true are dropped and do not count
+// toward limit; skip may be nil.
+func queryChannelEvents(ctx context.Context, channel, xpath string, limit int, forward bool, skip func(eventLine) bool) ([]eventLine, error) {
 	channelPtr, err := windows.UTF16PtrFromString(channel)
 	if err != nil {
 		return nil, err
@@ -42,8 +44,12 @@ func queryChannelEvents(ctx context.Context, channel, xpath string, limit int) (
 	if err != nil {
 		return nil, err
 	}
+	flags := uintptr(evtQueryChannelPath)
+	if !forward {
+		flags |= evtQueryReverseDirection
+	}
 	// LazyProc.Call keeps the pointed-to values alive for the call.
-	query, _, callErr := procEvtQuery.Call(0, uintptr(unsafe.Pointer(channelPtr)), uintptr(unsafe.Pointer(xpathPtr)), evtQueryChannelPath|evtQueryReverseDirection)
+	query, _, callErr := procEvtQuery.Call(0, uintptr(unsafe.Pointer(channelPtr)), uintptr(unsafe.Pointer(xpathPtr)), flags)
 	if query == 0 {
 		return nil, fmt.Errorf("EvtQuery %s: %w", channel, callErr)
 	}
@@ -72,6 +78,10 @@ func queryChannelEvents(ctx context.Context, channel, xpath string, limit int) (
 					evtClose(rest)
 				}
 				return nil, err
+			}
+			event.Channel = channel
+			if skip != nil && skip(event) {
+				continue
 			}
 			events = append(events, event)
 		}
