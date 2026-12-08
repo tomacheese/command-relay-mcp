@@ -183,6 +183,21 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
+// uploadSpec is what differs between file.upload and archive.upload; the
+// chunk, resume and state-query behavior is shared in uploadCore.
+type uploadSpec struct {
+	// resolve validates the destination and returns the path the temp file is
+	// placed next to. It runs on every call, after the parameter and chunk
+	// checks and before any file is touched.
+	resolve func() (target string, rpcErr *proto.RPCError)
+	// createTemp creates the empty temp file of a new upload.
+	createTemp func(target, temp string) *proto.RPCError
+	// commit runs after the core hashed the temp file and verified
+	// expected_sha256. It owns the temp file's fate on failure: a failed
+	// commit leaves it in place unless commit deleted and unregistered it.
+	commit func(ctx context.Context, target, temp string) *proto.RPCError
+}
+
 // Upload implements file.upload: one chunk of a resumable upload, a commit, or
 // a state query. The destination is only touched by the final rename.
 func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *proto.RPCError) {
@@ -190,52 +205,84 @@ func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *p
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, invalidUpload("%s", err.Error())
 	}
+	res, rpcErr := h.uploadCore(ctx, p, uploadSpec{
+		resolve: func() (string, *proto.RPCError) {
+			path, rpcErr := validatePath(p.Path)
+			if rpcErr != nil {
+				return "", rpcErr
+			}
+			target, regular, rpcErr := atomicWriteTarget(path)
+			if rpcErr != nil {
+				return "", rpcErr
+			}
+			if !regular {
+				return "", invalidUpload("upload destination %s must be a regular file or not exist", path)
+			}
+			return target, nil
+		},
+		createTemp: createUploadTemp,
+		commit:     commitFileUpload,
+	})
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	return res, nil
+}
+
+// commitFileUpload gives the temp file the target's permission bits and
+// renames it over the target.
+func commitFileUpload(ctx context.Context, target, temp string) *proto.RPCError {
+	if info, err := os.Stat(target); err == nil {
+		if err := os.Chmod(temp, info.Mode().Perm()); err != nil {
+			return osErrorToRPCError(err)
+		}
+	}
+	if err := renameFile(temp, target); err != nil {
+		return osErrorToRPCError(err)
+	}
+	return nil
+}
+
+func (h *FileHandlers) uploadCore(ctx context.Context, p FileUploadParams, spec uploadSpec) (FileUploadResult, *proto.RPCError) {
 	if !uploadIDPattern.MatchString(p.UploadID) {
-		return nil, invalidUpload("upload_id must match %s", uploadIDPattern)
+		return FileUploadResult{}, invalidUpload("upload_id must match %s", uploadIDPattern)
 	}
 	if p.Offset == nil {
 		if p.ContentBase64 != "" || p.Commit || p.ExpectedChunkSHA256 != "" || p.ExpectedSHA256 != "" {
-			return nil, invalidUpload("offset is required when content_base64, commit or an expected checksum is given")
+			return FileUploadResult{}, invalidUpload("offset is required when content_base64, commit or an expected checksum is given")
 		}
 	} else if *p.Offset < 0 {
-		return nil, invalidUpload("offset must not be negative")
+		return FileUploadResult{}, invalidUpload("offset must not be negative")
 	}
 	if p.ExpectedSHA256 != "" && !p.Commit {
-		return nil, invalidUpload("expected_sha256 requires commit")
+		return FileUploadResult{}, invalidUpload("expected_sha256 requires commit")
 	}
 	var expectedChunk, expectedFile string
 	var rpcErr *proto.RPCError
 	if p.ExpectedChunkSHA256 != "" {
 		if expectedChunk, rpcErr = parseHexDigest("expected_chunk_sha256", p.ExpectedChunkSHA256); rpcErr != nil {
-			return nil, rpcErr
+			return FileUploadResult{}, rpcErr
 		}
 	}
 	if p.ExpectedSHA256 != "" {
 		if expectedFile, rpcErr = parseHexDigest("expected_sha256", p.ExpectedSHA256); rpcErr != nil {
-			return nil, rpcErr
+			return FileUploadResult{}, rpcErr
 		}
 	}
 	data, err := base64.StdEncoding.DecodeString(p.ContentBase64)
 	if err != nil {
-		return nil, invalidUpload("content_base64: %s", err.Error())
+		return FileUploadResult{}, invalidUpload("content_base64: %s", err.Error())
 	}
 	if int64(len(data)) > proto.MaxFileUploadChunkBytes {
-		return nil, invalidUpload("chunk of %d bytes exceeds the %d byte limit", len(data), proto.MaxFileUploadChunkBytes)
+		return FileUploadResult{}, invalidUpload("chunk of %d bytes exceeds the %d byte limit", len(data), proto.MaxFileUploadChunkBytes)
 	}
 	chunkSum := digestHex(data)
 	if expectedChunk != "" && chunkSum != expectedChunk {
-		return nil, checksumMismatch(expectedChunk, chunkSum)
+		return FileUploadResult{}, checksumMismatch(expectedChunk, chunkSum)
 	}
-	path, rpcErr := validatePath(p.Path)
+	target, rpcErr := spec.resolve()
 	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	target, regular, rpcErr := atomicWriteTarget(path)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	if !regular {
-		return nil, invalidUpload("upload destination %s must be a regular file or not exist", path)
+		return FileUploadResult{}, rpcErr
 	}
 
 	h.sweepUploads(filepath.Dir(target))
@@ -246,9 +293,9 @@ func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *p
 	info, err := os.Lstat(temp)
 	switch {
 	case err == nil && !info.Mode().IsRegular():
-		return nil, invalidUpload("upload temp file %s is not a regular file", temp)
+		return FileUploadResult{}, invalidUpload("upload temp file %s is not a regular file", temp)
 	case err != nil && !os.IsNotExist(err):
-		return nil, osErrorToRPCError(err)
+		return FileUploadResult{}, osErrorToRPCError(err)
 	}
 	exists := err == nil
 	var received int64
@@ -260,7 +307,7 @@ func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *p
 		res := FileUploadResult{Received: received, ChunkSHA256: chunkSum, SHA256: digestHex(nil)}
 		if exists {
 			if res.SHA256, err = hashFile(temp); err != nil {
-				return nil, osErrorToRPCError(err)
+				return FileUploadResult{}, osErrorToRPCError(err)
 			}
 		}
 		return res, nil
@@ -269,23 +316,23 @@ func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *p
 	offset := *p.Offset
 	switch {
 	case !exists && offset > 0:
-		return nil, invalidUpload("unknown upload")
+		return FileUploadResult{}, invalidUpload("unknown upload")
 	case !exists:
-		if rpcErr := createUploadTemp(target, temp); rpcErr != nil {
-			return nil, rpcErr
+		if rpcErr := spec.createTemp(target, temp); rpcErr != nil {
+			return FileUploadResult{}, rpcErr
 		}
 	case offset == received:
 	case offset < received:
 		if rpcErr := checkAppliedChunk(temp, offset, data, received); rpcErr != nil {
-			return nil, rpcErr
+			return FileUploadResult{}, rpcErr
 		}
 	default:
-		return nil, offsetMismatch(received)
+		return FileUploadResult{}, offsetMismatch(received)
 	}
 	h.registerUploadTemp(temp)
 	if offset == received && len(data) > 0 {
 		if rpcErr := appendUploadChunk(temp, data, received); rpcErr != nil {
-			return nil, rpcErr
+			return FileUploadResult{}, rpcErr
 		}
 		received += int64(len(data))
 	}
@@ -295,18 +342,13 @@ func (h *FileHandlers) Upload(ctx context.Context, raw json.RawMessage) (any, *p
 		return res, nil
 	}
 	if res.SHA256, err = hashFile(temp); err != nil {
-		return nil, osErrorToRPCError(err)
+		return FileUploadResult{}, osErrorToRPCError(err)
 	}
 	if expectedFile != "" && res.SHA256 != expectedFile {
-		return nil, checksumMismatch(expectedFile, res.SHA256)
+		return FileUploadResult{}, checksumMismatch(expectedFile, res.SHA256)
 	}
-	if info, err := os.Stat(target); err == nil {
-		if err := os.Chmod(temp, info.Mode().Perm()); err != nil {
-			return nil, osErrorToRPCError(err)
-		}
-	}
-	if err := renameFile(temp, target); err != nil {
-		return nil, osErrorToRPCError(err)
+	if rpcErr := spec.commit(ctx, target, temp); rpcErr != nil {
+		return FileUploadResult{}, rpcErr
 	}
 	h.unregisterUploadTemp(temp)
 	res.Committed = true
@@ -328,6 +370,10 @@ func createUploadTemp(target, temp string) *proto.RPCError {
 	if _, err := os.Stat(target); err == nil {
 		mode = 0o600
 	}
+	return createEmptyTemp(target, temp, mode)
+}
+
+func createEmptyTemp(target, temp string, mode os.FileMode) *proto.RPCError {
 	f, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		rpcErr := osErrorToRPCError(err)

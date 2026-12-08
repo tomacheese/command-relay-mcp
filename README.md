@@ -79,6 +79,30 @@ The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carr
 - Change detection, the 16-snapshot limit, the 5 minute idle expiry and the Windows blocking behavior are the same as for snapshot reads, and snapshots are shared between `file_read` and `file_download`. A file modified in place fails with `snapshot_changed`; because that check compares only size and modification time, the final `sha256` comparison is the authoritative one.
 - An older Agent answers `file_download` with `invalid_request: unknown method: file.download`.
 
+### Directory archive transfer
+
+`directory_download` and `archive_upload` move a whole directory tree as one tar.gz archive, on top of the chunked, checksummed and resumable transfer of the previous section, so a tool tree or a log directory does not need many per-file calls or hand-built `tar` commands. The Agent packs and extracts the archive itself and never runs `tar`; both tools take typed parameters only. Like the other file tools they can read or write anything the Agent's user can, and are not an access-control boundary.
+
+**`directory_download`.** It is read-only, so `batch_call` fan-out accepts it. Call it with `path` and `max_archive_bytes` (required, at least 1) to start: the Agent packs the contents of the directory (not the directory itself) into a temporary tar.gz in its temp directory and returns `download_id`, `size`, `mtime` and `sha256` of the archive, plus `entries` (archived files and directories), `skipped_symlinks` and `skipped_other`. Packing and hashing take time proportional to the tree size. Then call it with `path`, `download_id`, `offset` and optionally `max_bytes` and `encoding` exactly as for `file_download`; the chunk with `has_more: false` ends the download, and the SHA-256 of the bytes you assembled must equal the `sha256` from the start call. `entries`, `skipped_symlinks` and `skipped_other` are only meaningful in the start result.
+
+- `max_archive_bytes` caps the compressed archive. If it would be exceeded the start call fails with `archive_too_large` and nothing is kept; the result is never a truncated archive. The cap is checked while the archive is written, so the temporary file never grows far past it.
+- `exclude` is a list of at most 64 base-name globs (`path.Match` syntax, without `/`, `\`, `{`, `}` or `!`) matched against every entry name at any depth. A matching directory is skipped with everything below it; the root itself is never excluded.
+- Symlinks are not archived and are counted in `skipped_symlinks`; devices, FIFOs and sockets are counted in `skipped_other`. A file whose name extraction would reject (for example one containing a backslash on Linux) fails the start call instead of producing an archive that cannot be uploaded. An unreadable file or directory fails the call and names the path.
+- A file that changes while it is being packed fails the call with `snapshot_changed`; start again.
+- Ownership, timestamps and permission bits are not stored except the executable flag (never set when the source is on Windows).
+- The temporary archive is a snapshot: it uses one of the 16 snapshot slots (shared with `file_read` and `file_download`), up to `max_archive_bytes` of disk space, and is deleted when the download finishes, fails, or has been idle for 5 minutes (checked when the Agent next handles any snapshot call). `snapshot_expired` means start again. A `directory_download` id cannot be read with `file_download` or `file_read`, or the reverse. If a start response is lost, the archive it created lives until that idle expiry.
+- A killed Agent leaves its `command-relay-dir-*.tar.gz` files in the temp directory until removed by hand.
+- An older Agent answers with `invalid_request: unknown method: directory.download`.
+
+**`archive_upload`.** It works like `file_upload` (unique `upload_id`, chunks of at most 2 MiB at `offset`, optional `expected_chunk_sha256`, a state query with only `destination` and `upload_id`, `expected_sha256` on commit) with `destination`, the directory to create, in place of `path`. The chunks accumulate in `.<name>.upload-<upload_id>` next to `destination`. The call with `commit: true` verifies the archive, extracts it into a hidden staging directory `.<name>.extract-<upload_id>` next to `destination`, and renames that directory to `destination`. The result is `file_upload`'s plus `extracted` (`files`, `directories`, `bytes`).
+
+- `destination` must not exist or must be an empty directory that is not a symlink, and its parent must exist; otherwise the call fails with `invalid_request`. An empty destination directory is replaced. Merging into or overwriting existing content is not supported: move or delete the old tree first. Because of the rename, `destination` is either unchanged or complete, never partly extracted.
+- Only gzip-compressed tar with regular files and directories is accepted, such as the archive from `directory_download`. The whole extraction fails with `invalid_request` naming the entry, and nothing is written outside the staging directory, when an entry name is absolute or contains a `..` element, an empty element or a backslash (on Windows also a colon, or an element ending in a dot or a space); when an entry is a symlink, hard link, device, FIFO or any other special type, so no link is ever created; when two entries collide; or when the archive is corrupt or exceeds the Agent's limits (200000 entries, 16 GiB of file content, 20 GiB decompressed).
+- Files are created as `0644`, or `0755` when the archive marks them executable, and directories as `0755` (both subject to the Agent's umask); ownership, timestamps and other permission bits are not restored.
+- After an extraction failure the uploaded archive is deleted, so start over with a new `upload_id`. A `checksum_mismatch` on commit, or a commit cancelled by `timeout`, keeps the uploaded archive so the commit can be repeated. Commit extracts the whole archive inside one call, which takes time for a large archive; if the connection is lost (`execution_unknown`), check `destination` with `file_stat` or `file_list` before retrying, because a state query or a repeated commit for a finished upload fails with `invalid_request` (the destination is no longer empty) and cannot tell success from failure.
+- Two commits to the same `destination` never both succeed; the other fails because `destination` is no longer empty. Idle upload temp files are swept as for `file_upload`. A killed Agent can leave `.<name>.extract-<upload_id>` or `.<name>.upload-<upload_id>` next to `destination` until removed by hand.
+- An older Agent answers with `invalid_request: unknown method: archive.upload`. The tool is not read-only, so `batch_call` accepts it only as a single call per device, not as a fan-out.
+
 ### Search tools
 
 `file_search` and `content_grep` locate files and lines without a hand-built `find` / `grep` / `rg` command. Both are read-only (so `batch_call` fan-out accepts them), take typed selectors only, and never run a shell. Like the other file tools they can read anything the Agent's user can read; `root` is not fenced to a directory, so they are not an access-control boundary. An older Agent answers them with `invalid_request: unknown method: file.search` (or `content.grep`).
@@ -201,6 +225,23 @@ docker run -p 8080:8080 -p 8081:8081 \
 ```
 
 The file holds device metadata only, never `AGENT_SHARED_SECRET` or any device secret. The Gateway refuses to start if the file exists but cannot be parsed, or if its directory is not writable. Because `/mcp` has no authentication, anyone who can reach it can also see offline devices and Agent versions.
+
+#### Audit log
+
+The Gateway writes one audit record per tool call, so a change on a device can be traced to the call that made it. A `batch_call` produces one record per expanded call instead of one for the batch; the batch itself is recorded only when it fails as a whole (for example an empty `calls` list).
+
+By default the records go to the Gateway's standard log as `gateway: audit: <json>` lines, so the usual Docker log flow collects them. Set `AUDIT_LOG_PATH` to append them to a file instead (one JSON object per line, created with mode 0600); in Docker, mount a volume for that path. The Gateway refuses to start if the file cannot be opened. Rotation and retention are up to you, for example logrotate or Docker log options.
+
+```json
+{"time":"2026-12-08T11:04:27.229513785Z","client":"claude-code","tool":"command_exec","device_id":"pine","duration_ms":412,"outcome":"success","command":"systemctl status nginx"}
+```
+
+- `time` is RFC 3339 UTC with nanoseconds, taken when the call started. `duration_ms` is the time to the result.
+- `client` is the client name the caller reports, else its HTTP `User-Agent`, else `unknown`. The Gateway runs stateless, so there is no handshake to read it from and a client can report any name; treat it as a label, not an identity.
+- `outcome` is `success` or `error`. `error_code` is set on an error: an Agent error code such as `device_offline` or `timeout`, `invalid_request` for bad arguments, `tool_error` for any other tool failure, or `protocol_error` for a failure at the MCP level such as an unknown tool.
+- `command` (cut to 512 bytes, with `command_truncated` set when it was) appears for `command_exec`, `command_read` and `process_start`. `path` (cut to 1024 bytes) appears for the file tools, `directory_create` and, as the search root, `file_search` and `content_grep`; `file_move` also has `dest_path`. The tmux tools record `pane_id` or `session`.
+
+Only the fields above are ever recorded. Environment values, file contents, upload and write payloads, `process_write` data, `tmux_send` text and `content_grep` patterns are not. That leaves one gap: typing into a pane with `tmux_send` is equivalent to `command_exec`, but only the pane ID is recorded. A command string is recorded as the caller wrote it, so a secret typed inline into a command ends up in the log; keep secrets out of command lines. A failed audit write never fails a tool call: the Gateway logs `gateway: audit: write failed` and the call goes on. The write is synchronous, so a stalled destination slows calls.
 
 #### Auto-update status
 

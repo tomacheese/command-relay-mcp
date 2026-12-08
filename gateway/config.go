@@ -15,6 +15,9 @@ type GatewayConfig struct {
 	// DeviceRegistryPath enables persisting the known-device list to this
 	// JSON file; empty keeps it in memory only.
 	DeviceRegistryPath string
+	// AuditLogPath is the append-only file for tool-call audit records;
+	// empty writes them to the standard log.
+	AuditLogPath string
 }
 
 func LoadGatewayConfig() GatewayConfig {
@@ -23,6 +26,7 @@ func LoadGatewayConfig() GatewayConfig {
 		AgentListenAddress: envOr("AGENT_LISTEN_ADDRESS", ":8081"),
 		AgentSecret:        os.Getenv("AGENT_SHARED_SECRET"),
 		DeviceRegistryPath: os.Getenv("DEVICE_REGISTRY_PATH"),
+		AuditLogPath:       os.Getenv("AUDIT_LOG_PATH"),
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 
 const testEntrySize = 256
 
-type testEntry struct {
+type snapshotEntry struct {
 	pid, ppid, threads       uint64
 	createTime, user, kernel int64
 	workingSet, privateBytes uint64
@@ -27,7 +27,7 @@ type testEntry struct {
 // buildSnapshot lays entries out like SystemProcessInformation: fixed-size
 // entries with each image name stored after the entries, referenced by an
 // absolute pointer (base + offset).
-func buildSnapshot(base uint64, entries []testEntry) []byte {
+func buildSnapshot(base uint64, entries []snapshotEntry) []byte {
 	namesAt := len(entries) * testEntrySize
 	buf := make([]byte, namesAt)
 	for i, e := range entries {
@@ -68,7 +68,7 @@ func TestParseSystemProcessInfoRoundTrip(t *testing.T) {
 	const base = 0x7ff000000000
 	// 2024-01-01T00:00:00Z as a FILETIME.
 	const ft = 133485408000000000
-	buf := buildSnapshot(base, []testEntry{
+	buf := buildSnapshot(base, []snapshotEntry{
 		{pid: 0, name: ""},
 		{pid: 1234, ppid: 4, threads: 7, createTime: ft, user: 25_000, kernel: 12_345_678, workingSet: 4096, privateBytes: 8192, name: "VRChat.exe"},
 	})
@@ -99,8 +99,8 @@ func TestParseSystemProcessInfoRejectsMalformed(t *testing.T) {
 	past := uint32(1 << 20)
 	cases := map[string][]byte{
 		"truncated entry": make([]byte, 100),
-		"name outside":    buildSnapshot(base, []testEntry{{pid: 1, name: "a.exe", nameOutsideBuffer: true}}),
-		"next past end":   buildSnapshot(base, []testEntry{{pid: 1, name: "a.exe", nextOffsetOverride: &past}}),
+		"name outside":    buildSnapshot(base, []snapshotEntry{{pid: 1, name: "a.exe", nameOutsideBuffer: true}}),
+		"next past end":   buildSnapshot(base, []snapshotEntry{{pid: 1, name: "a.exe", nextOffsetOverride: &past}}),
 	}
 	for name, buf := range cases {
 		if _, err := parseSystemProcessInfo(buf, base); err == nil {
