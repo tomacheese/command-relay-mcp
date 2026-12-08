@@ -59,11 +59,18 @@ type systemdUnitInput struct {
 
 type journalQueryInput struct {
 	DeviceID string `json:"device_id"`
-	Unit     string `json:"unit"`
+	Unit     string `json:"unit,omitempty"`
 	Since    string `json:"since,omitempty"`
 	Lines    int    `json:"lines,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
 	Order    string `json:"order,omitempty"`
+	Level    string `json:"level,omitempty"`
+	Channel  string `json:"channel,omitempty"`
+}
+
+type scheduledTasksInput struct {
+	DeviceID string `json:"device_id"`
+	Limit    int    `json:"limit,omitempty"`
 }
 
 type tmuxSessionInput struct {
@@ -126,8 +133,11 @@ func registerReadQueryTools(server *mcp.Server, reg *Registry) {
 	addReadQueryTool(server, reg, "systemd_units", "List user systemd service units.", func(in readQueryInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "systemd_units"}
 	})
-	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) for one user systemd unit from an RFC3339 timestamp within the last 30 days (default 1h ago). By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first; has_more reports that the page was filled. A truncated page has no next_cursor: retry with fewer lines. Cursor and order oldest are unsupported on a Windows Agent.", func(in journalQueryInput) agent.ReadQueryParams {
-		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order}
+	addReadQueryTool(server, reg, "journal_query", "Read up to 500 lines (default 100) of logs from an RFC3339 timestamp within the last 30 days (default 1h ago). A Linux Agent reads one user systemd unit and requires unit. A Windows Agent reads the Event Log: unit is optional (it matches events whose provider or event data names the service), level is a journald priority name (emerg, alert, crit, err, warning, notice, info, debug) meaning that priority or more severe, and channel selects System, Application, Security or Microsoft-Windows-PowerShell/Operational (default System and Application together). level and channel are Windows only. By default returns the newest lines. Set order to oldest, or pass the next_cursor of an earlier result as cursor, to page forward oldest first; repeat the same unit, level and channel on every page; has_more reports that the page was filled. A truncated page has no next_cursor: retry with fewer lines.", func(in journalQueryInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "journal_query", Unit: in.Unit, Since: in.Since, Lines: in.Lines, Cursor: in.Cursor, Order: in.Order, Level: in.Level, Channel: in.Channel}
+	})
+	addReadQueryTool(server, reg, "scheduled_tasks", "List Windows Task Scheduler tasks (Windows Agents only; other Agents answer unsupported). stdout is JSON: per task name, path, state, enabled, last_run_time and next_run_time (null when the task never ran or has no next run), last_result and last_result_hex. limit is 1 to 1000 (default 500), tasks are sorted by path. visible_count is the number of tasks the Agent's account can see, unreadable_folders and unreadable_tasks count what could not be read, and tasks hidden from the account by ACLs are not counted, so no total is available. Task actions and command lines are never returned. An Agent that predates this tool answers invalid_request: operation is not supported.", func(in scheduledTasksInput) agent.ReadQueryParams {
+		return agent.ReadQueryParams{Operation: "scheduled_tasks", Limit: in.Limit}
 	})
 	addReadQueryTool(server, reg, "tmux_sessions", "List existing tmux sessions without starting a server.", func(in readQueryInput) agent.ReadQueryParams {
 		return agent.ReadQueryParams{Operation: "tmux_sessions"}
@@ -180,6 +190,8 @@ func readQueryDeviceID(value any) string {
 	case systemdUnitInput:
 		return in.DeviceID
 	case journalQueryInput:
+		return in.DeviceID
+	case scheduledTasksInput:
 		return in.DeviceID
 	case tmuxSessionInput:
 		return in.DeviceID

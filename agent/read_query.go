@@ -35,21 +35,22 @@ const (
 )
 
 const (
-	readQueryGitStatus     = "git_status"
-	readQueryGitDiff       = "git_diff"
-	readQueryGitLog        = "git_log"
-	readQueryDockerPS      = "docker_ps"
-	readQueryDockerInspect = "docker_inspect"
-	readQueryDockerLogs    = "docker_logs"
-	readQuerySystemdStatus = "systemd_status"
-	readQuerySystemdUnits  = "systemd_units"
-	readQueryJournal       = "journal_query"
-	readQueryTmuxSessions  = "tmux_sessions"
-	readQueryTmuxPanes     = "tmux_panes"
-	readQueryTmuxCapture   = "tmux_capture"
-	readQueryGitHubRepo    = "github_repo"
-	readQueryGitHubIssue   = "github_issue"
-	readQueryGitHubPull    = "github_pull_request"
+	readQueryGitStatus      = "git_status"
+	readQueryGitDiff        = "git_diff"
+	readQueryGitLog         = "git_log"
+	readQueryDockerPS       = "docker_ps"
+	readQueryDockerInspect  = "docker_inspect"
+	readQueryDockerLogs     = "docker_logs"
+	readQuerySystemdStatus  = "systemd_status"
+	readQuerySystemdUnits   = "systemd_units"
+	readQueryJournal        = "journal_query"
+	readQueryScheduledTasks = "scheduled_tasks"
+	readQueryTmuxSessions   = "tmux_sessions"
+	readQueryTmuxPanes      = "tmux_panes"
+	readQueryTmuxCapture    = "tmux_capture"
+	readQueryGitHubRepo     = "github_repo"
+	readQueryGitHubIssue    = "github_issue"
+	readQueryGitHubPull     = "github_pull_request"
 )
 
 var (
@@ -84,6 +85,9 @@ type ReadQueryParams struct {
 	// tmux_capture. A cursor is the NextCursor of an earlier result.
 	Cursor string `json:"cursor,omitempty"`
 	Order  string `json:"order,omitempty"`
+	// Level and Channel filter journal_query on a Windows Agent only.
+	Level   string `json:"level,omitempty"`
+	Channel string `json:"channel,omitempty"`
 }
 
 // ReadQueryResult is the bounded output of one fixed read operation.
@@ -146,6 +150,9 @@ func (h *ReadQueryHandlers) Query(ctx context.Context, raw json.RawMessage) (any
 	if rpcErr := validatePaging(p); rpcErr != nil {
 		return nil, rpcErr
 	}
+	if rpcErr := validateJournalSelectors(p); rpcErr != nil {
+		return nil, rpcErr
+	}
 	if result, rpcErr, handled := h.platformQuery(ctx, p); handled {
 		return result, rpcErr
 	}
@@ -202,6 +209,15 @@ func validatePaging(p ReadQueryParams) *proto.RPCError {
 	}
 	if p.Cursor != "" && p.Order == readQueryOrderNewest {
 		return invalidReadQuery(`order "newest" cannot be combined with cursor`)
+	}
+	return nil
+}
+
+// validateJournalSelectors rejects level and channel on operations that have
+// no such filter, mirroring how validatePaging treats cursor and order.
+func validateJournalSelectors(p ReadQueryParams) *proto.RPCError {
+	if (p.Level != "" || p.Channel != "") && p.Operation != readQueryJournal {
+		return invalidReadQuery("level and channel are only supported by journal_query")
 	}
 	return nil
 }
@@ -320,6 +336,9 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 	case readQueryJournal:
 		if !readQueryUnitPattern.MatchString(p.Unit) {
 			return cmd, invalidReadQuery("unit is invalid")
+		}
+		if p.Level != "" || p.Channel != "" {
+			return cmd, &proto.RPCError{Code: proto.ErrUnsupported, Message: "level and channel are only supported on Windows"}
 		}
 		lines, err := boundedInteger(p.Lines, readQueryDefaultLines, readQueryMaxLines)
 		if err != nil {

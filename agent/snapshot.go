@@ -31,6 +31,9 @@ type snapshot struct {
 	mtime    time.Time
 	lastUsed time.Time
 	closed   bool
+	// sha256 is the whole-file digest taken when file.download opened the
+	// snapshot; it is empty for snapshots opened by file.read.
+	sha256 string
 }
 
 // changed reports whether the file no longer matches the opened version.
