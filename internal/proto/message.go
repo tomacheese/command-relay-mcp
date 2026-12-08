@@ -28,6 +28,7 @@ const (
 	MethodProcessWait      = "process.wait"
 	MethodProcessTerminate = "process.terminate"
 	MethodProcessList      = "process.list"
+	MethodHostProcesses    = "host.processes"
 	MethodExecutionList    = "execution.list"
 	MethodExecutionGet     = "execution.get"
 	MethodFileRead         = "file.read"
@@ -116,6 +117,16 @@ const MaxFileReadBytes int64 = 8 << 20 // 8 MiB
 // a base64 chunk must stay well below that, unlike a file.read response, which
 // the limit does not cover.
 const MaxFileUploadChunkBytes int64 = 2 << 20 // 2 MiB
+
+// Bounds for host.processes. The command line and path caps keep a result
+// of HostProcessesMaxLimit rows far below MaxRPCMessageBytes.
+const (
+	HostProcessesDefaultLimit      = 100
+	HostProcessesMaxLimit          = 500
+	HostProcessNameMaxBytes        = 256
+	HostProcessCommandLineMaxBytes = 2048
+	HostProcessPathMaxBytes        = 4096
+)
 
 // Capabilities mirrors the "capabilities" object of the hello message.
 type Capabilities struct {
