@@ -96,6 +96,16 @@ Poll `execution_get` with `include_output: true` to follow the command. Its `pro
 
 Output stays readable for `FINISHED_PROCESS_TTL` after the process exits, and the history row for `HISTORY_RETENTION` after it finished (after it started, if it never finished and the Agent no longer holds the process); a running command always keeps its row. While the process is still known, `execution_get` reports `ended_at` and `exit_code` from the process even if the history row has not caught up yet. Both retention periods are reported as `output_retention_seconds` and `history_retention_seconds` in the async start result and the `process` block. Use a Gateway and Agent of the same version: an Agent that predates this feature ignores `async` and runs the command synchronously.
 
+## Waiting instead of polling
+
+`execution_wait` and `tmux_wait` block inside one call until a condition holds, so a client that cannot be re-invoked by a server notification does not have to poll `execution_get` or `tmux_capture` every few seconds. Polling keeps working unchanged; these tools are an alternative. Both are read-only, work with any Agent version, and need a Gateway that has them.
+
+- **`timeout_ms` is required and capped at 50000 (50 seconds).** A larger value is lowered to the cap, and a missing, zero, or negative value is rejected. Every result has `waited_ms`, the time the call actually took.
+- **A timeout is a normal result, not an error.** It carries the current state so the caller can decide whether to wait again. A wait never kills the process or sends a key.
+- `execution_wait` (`device_id`, `execution_id`, `timeout_ms`) returns the execution as `execution_get` does, plus `finished` (the execution has an end time, with `exit_code` and `ended_at` in `execution`) and `timed_out` (the call reached its limit while the process was still running). If neither is true, the Agent no longer holds the process although the history row has no end. It returns no output: read it with `execution_get` and `include_output: true` afterwards.
+- `tmux_wait` (`device_id`, `pane_id`, `pattern`, `timeout_ms`, optional `lines`) returns `matched` once the plain substring `pattern` (1 to 1024 bytes) is in the newest `lines` lines of the pane (default 100, at most 500, as in `tmux_capture`), or `timed_out` with the latest `capture` at the limit. Text already in the pane counts, so it can match at once, and a capture marked `stdout_truncated` can hide text. A failed capture, such as a missing pane, returns at once with `matched` and `timed_out` both `false` and the capture's own `exit_code`. The Gateway polls the pane every 500 ms. A Windows Agent returns the same unsupported error as `tmux_capture`.
+- The Gateway serves MCP statelessly, so it does not learn that a client gave up: an abandoned wait runs until its limit, at most 50 seconds.
+
 ## 🚀 Installation
 
 ### Gateway
