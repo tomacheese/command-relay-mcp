@@ -13,3 +13,15 @@ func TestLoadGatewayConfig_DeviceRegistryPath(t *testing.T) {
 		t.Fatalf("DeviceRegistryPath = %q", got)
 	}
 }
+
+func TestLoadGatewayConfig_AuditLogPath(t *testing.T) {
+	t.Setenv("AUDIT_LOG_PATH", "")
+	if got := LoadGatewayConfig().AuditLogPath; got != "" {
+		t.Fatalf("AuditLogPath = %q, want empty (standard log) by default", got)
+	}
+
+	t.Setenv("AUDIT_LOG_PATH", "/var/log/relay/audit.jsonl")
+	if got := LoadGatewayConfig().AuditLogPath; got != "/var/log/relay/audit.jsonl" {
+		t.Fatalf("AuditLogPath = %q", got)
+	}
+}

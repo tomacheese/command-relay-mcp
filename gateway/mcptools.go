@@ -134,7 +134,40 @@ func deviceCall(ctx context.Context, reg *Registry, deviceID, method string, par
 // by the Agent's own per-call capability check (e.g.
 // CommandHandlers.Read returning ErrUnsupported when sandboxMgr is
 // nil), not by the Gateway declining to register or route the tool.
-func NewMCPServer(reg *Registry) *mcp.Server {
+func NewMCPServer(reg *Registry, opts ...ServerOption) *mcp.Server {
+	var o serverOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.audit == nil {
+		o.audit = &AuditLog{}
+	}
+
+	// batch_call dispatches to a second server without the audit middleware
+	// and without batch_call: a client cannot name itself out of the audit,
+	// and batch_call writes one record per expanded call itself.
+	dispatch := newToolServer(reg)
+	server := newToolServer(reg)
+	registerBatchTool(server, dispatch, reg, o.audit)
+	server.AddReceivingMiddleware(auditMiddleware(o.audit))
+	return server
+}
+
+// ServerOption configures NewMCPServer.
+type ServerOption func(*serverOptions)
+
+type serverOptions struct {
+	audit *AuditLog
+}
+
+// WithAuditLog sets where tool-call audit records go. Without it they go to
+// the standard log.
+func WithAuditLog(a *AuditLog) ServerOption {
+	return func(o *serverOptions) { o.audit = a }
+}
+
+// newToolServer registers every tool except batch_call.
+func newToolServer(reg *Registry) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "command-relay-mcp", Version: version.Version}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them), and tools: per-tool supported and reason for the tools whose support depends on the device (a tool not listed there has no known device-specific restriction; tools is omitted when the Agent did not report it). It also shows the Agent's auto-update status in update: state (up_to_date, pending, failed, disabled, or unknown for an Agent that does not report it), latest_version, last_checked_at, and last_error when state is failed. Capabilities and update status of an offline device come from its last connection and may be stale. The result also has a gateway object with the Gateway's own version, started_at, uptime_seconds, connected_devices and known_devices. A connected device whose Agent version differs from the Gateway version has version_skew=true (omitted otherwise, and never reported by a development Gateway)."},
@@ -176,7 +209,6 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerWaitTools(server, reg)
 	registerUpdateTools(server, reg)
 	registerHostTools(server, reg)
-	registerBatchTool(server, reg)
 
 	return server
 }
@@ -185,8 +217,8 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 // bearer-token verification were both removed to unblock a client whose
 // connector setup failed against them. Re-add a verifier before this
 // runs on anything but a trusted network.
-func NewMCPHTTPHandlerNoAuth(reg *Registry) http.Handler {
-	server := NewMCPServer(reg)
+func NewMCPHTTPHandlerNoAuth(reg *Registry, serverOpts ...ServerOption) http.Handler {
+	server := NewMCPServer(reg, serverOpts...)
 	// JSONResponse: without this, every /mcp response streams as SSE,
 	// and ChatGPT's tunnel-client discovery probe treats that as invalid.
 	//
@@ -207,9 +239,9 @@ func NewMCPHTTPHandlerNoAuth(reg *Registry) http.Handler {
 // unrelated path (e.g. OAuth discovery) gets a plain 404 instead of
 // the handler's own 400 — some clients misread that as a discovery
 // failure.
-func NewMCPMux(reg *Registry) http.Handler {
+func NewMCPMux(reg *Registry, opts ...ServerOption) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", NewMCPHTTPHandlerNoAuth(reg))
+	mux.Handle("/mcp", NewMCPHTTPHandlerNoAuth(reg, opts...))
 	return mux
 }
 
@@ -500,6 +532,28 @@ type FileDownloadToolParams struct {
 	Encoding   string `json:"encoding,omitempty"`
 }
 
+type DirectoryDownloadToolParams struct {
+	DeviceID        string   `json:"device_id"`
+	Path            string   `json:"path"`
+	DownloadID      string   `json:"download_id,omitempty"`
+	Offset          *int64   `json:"offset,omitempty"`
+	MaxBytes        *int64   `json:"max_bytes,omitempty"`
+	Encoding        string   `json:"encoding,omitempty"`
+	Exclude         []string `json:"exclude,omitempty"`
+	MaxArchiveBytes *int64   `json:"max_archive_bytes,omitempty"`
+}
+
+type ArchiveUploadToolParams struct {
+	DeviceID            string `json:"device_id"`
+	Destination         string `json:"destination"`
+	UploadID            string `json:"upload_id"`
+	Offset              *int64 `json:"offset,omitempty"`
+	ContentBase64       string `json:"content_base64,omitempty"`
+	ExpectedChunkSHA256 string `json:"expected_chunk_sha256,omitempty"`
+	Commit              bool   `json:"commit,omitempty"`
+	ExpectedSHA256      string `json:"expected_sha256,omitempty"`
+}
+
 type FileWriteToolParams struct {
 	DeviceID       string `json:"device_id"`
 	Path           string `json:"path"`
@@ -587,6 +641,45 @@ func registerFilesystemTools(server *mcp.Server, reg *Registry) {
 			var out agent.FileDownloadResult
 			if err := json.Unmarshal(raw, &out); err != nil {
 				return nil, agent.FileDownloadResult{}, err
+			}
+			return nil, out, nil
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "directory_download", Description: "Download a whole directory as one tar.gz archive in resumable chunks. " +
+		"Start: call with path and max_archive_bytes (required, at least 1) and no download_id. The Agent packs the contents of the directory (not the directory itself) into a temporary tar.gz, pins it as a snapshot, and returns download_id, size, mtime and sha256 of the archive, plus entries (archived files and directories), skipped_symlinks and skipped_other. " +
+		"Packing and hashing take time proportional to the tree size. max_archive_bytes caps the compressed archive: when it would be exceeded the call fails with archive_too_large and nothing is kept, never a truncated archive. " +
+		"Optional exclude is a list of at most 64 base-name globs (path.Match syntax without / \\ { } !) matched against every entry name at any depth; a matching directory is skipped with everything below it. " +
+		"Symlinks are not archived (counted in skipped_symlinks) and neither are devices, FIFOs and sockets (skipped_other). A file that changes while it is packed fails the call with snapshot_changed; start again. " +
+		"Chunks: call with path, download_id and offset (0 first, then the previous offset plus chunk.length); max_bytes (1 to 2097152, default 2097152) and encoding (identity or gzip) work as in file_download, and the chunk with has_more false ends the download. entries, skipped_symlinks and skipped_other are only meaningful in the start result. " +
+		"Compare the SHA-256 of the assembled bytes with sha256 from the start call, then save them as a .tar.gz or upload them to another device with archive_upload. " +
+		"The temporary archive is deleted when the download ends, fails, or sits idle for 5 minutes (checked when the Agent next handles any snapshot call). snapshot_expired means start again. An open download uses one of the 16 snapshot slots per Agent, shared with file_read and file_download, and up to max_archive_bytes of temporary disk space. " +
+		"An Agent that predates the tool fails with invalid_request: unknown method: directory.download.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, req *mcp.CallToolRequest, in DirectoryDownloadToolParams) (*mcp.CallToolResult, agent.DirectoryDownloadResult, error) {
+			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodDirectoryDownload, agent.DirectoryDownloadParams{Path: in.Path, DownloadID: in.DownloadID, Offset: in.Offset, MaxBytes: in.MaxBytes, Encoding: in.Encoding, Exclude: in.Exclude, MaxArchiveBytes: in.MaxArchiveBytes})
+			if err != nil {
+				return nil, agent.DirectoryDownloadResult{}, err
+			}
+			var out agent.DirectoryDownloadResult
+			if err := json.Unmarshal(raw, &out); err != nil {
+				return nil, agent.DirectoryDownloadResult{}, err
+			}
+			return nil, out, nil
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "archive_upload", Description: "Upload a tar.gz archive in resumable chunks and extract it into a directory. " +
+		"It works like file_upload (unique upload_id, chunks of at most 2 MiB decoded and base64 encoded at offset 0, then the previous offset plus its length, optional expected_chunk_sha256, a state query with only destination and upload_id, expected_sha256 on commit) with destination, the directory to create, in place of path. The chunks build a hidden temporary file .<name>.upload-<upload_id> next to destination. " +
+		"destination must not exist or must be an empty directory (not a symlink), and its parent must exist; otherwise the call fails with invalid_request. " +
+		"A call with commit true verifies the archive, extracts it into a hidden staging directory .<name>.extract-<upload_id> next to destination, and renames that directory to destination, so destination is either absent (or the empty directory it was) or complete, never partial. The result adds extracted with files, directories and bytes. " +
+		"Only gzip-compressed tar with regular files and directories is accepted, such as the archive from directory_download. The whole extraction fails with invalid_request, naming the entry, and writes nothing outside the staging directory, when an entry name is absolute, contains .. or an empty element or a backslash (on Windows also a colon), when an entry is a symlink, hard link, device, FIFO or any other special type, when two entries collide, or when the archive exceeds the Agent's limits (200000 entries, 16 GiB of files, 20 GiB decompressed). " +
+		"Ownership, timestamps and permission bits are not restored except the executable flag: files become 0644, or 0755 when the archive marks them executable, and directories 0755 (both subject to the Agent's umask). " +
+		"After an extraction failure the uploaded archive is deleted, so start over with a new upload_id. A checksum_mismatch on commit, or a cancelled commit (timeout), keeps the uploaded archive so the commit can be retried. If the connection is lost during commit (execution_unknown), check destination with file_stat or file_list before retrying: a state query or repeated commit for a finished upload fails with invalid_request because destination is no longer empty. " +
+		"Upload archives that were idle for 24 hours are removed by the next upload into the same directory. An Agent that predates the tool fails with invalid_request: unknown method: archive.upload."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in ArchiveUploadToolParams) (*mcp.CallToolResult, agent.ArchiveUploadResult, error) {
+			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodArchiveUpload, agent.ArchiveUploadParams{Destination: in.Destination, UploadID: in.UploadID, Offset: in.Offset, ContentBase64: in.ContentBase64, ExpectedChunkSHA256: in.ExpectedChunkSHA256, Commit: in.Commit, ExpectedSHA256: in.ExpectedSHA256})
+			if err != nil {
+				return nil, agent.ArchiveUploadResult{}, err
+			}
+			var out agent.ArchiveUploadResult
+			if err := json.Unmarshal(raw, &out); err != nil {
+				return nil, agent.ArchiveUploadResult{}, err
 			}
 			return nil, out, nil
 		})

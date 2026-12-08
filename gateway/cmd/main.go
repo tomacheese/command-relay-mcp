@@ -28,6 +28,12 @@ func main() {
 		}
 	}
 
+	auditLog, err := gateway.NewAuditLog(cfg.AuditLogPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer auditLog.Close()
+
 	verify := func(secret string) bool {
 		return cfg.AgentSecret != "" && subtle.ConstantTimeCompare([]byte(cfg.AgentSecret), []byte(secret)) == 1
 	}
@@ -35,7 +41,7 @@ func main() {
 	log.Print("gateway: MCP endpoint has NO AUTHENTICATION — do not expose it to an untrusted network")
 
 	agentSrv := &http.Server{Addr: cfg.AgentListenAddress, Handler: gateway.NewWSServer(reg, verify)}
-	mcpSrv := &http.Server{Addr: cfg.MCPListenAddress, Handler: gateway.NewMCPMux(reg)}
+	mcpSrv := &http.Server{Addr: cfg.MCPListenAddress, Handler: gateway.NewMCPMux(reg, gateway.WithAuditLog(auditLog))}
 
 	go func() {
 		<-ctx.Done()

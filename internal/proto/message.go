@@ -19,34 +19,36 @@ const (
 
 // Method names identify the RPC being invoked, e.g. "process.read".
 const (
-	MethodDevicePing       = "device.ping"
-	MethodCommandExec      = "command.exec"
-	MethodCommandRead      = "command.read"
-	MethodReadQuery        = "read.query"
-	MethodProcessStart     = "process.start"
-	MethodProcessRead      = "process.read"
-	MethodProcessWrite     = "process.write"
-	MethodProcessWait      = "process.wait"
-	MethodProcessTerminate = "process.terminate"
-	MethodProcessList      = "process.list"
-	MethodExecutionList    = "execution.list"
-	MethodExecutionGet     = "execution.get"
-	MethodFileRead         = "file.read"
-	MethodFileStat         = "file.stat"
-	MethodFileList         = "file.list"
-	MethodFileWrite        = "file.write"
-	MethodFileUpload       = "file.upload"
-	MethodFileDownload     = "file.download"
-	MethodFileMove         = "file.move"
-	MethodFileDelete       = "file.delete"
-	MethodDirectoryCreate  = "directory.create"
-	MethodFileSearch       = "file.search"
-	MethodContentGrep      = "content.grep"
-	MethodTmuxSend         = "tmux.send"
-	MethodTmuxNewSession   = "tmux.new_session"
-	MethodTmuxKillSession  = "tmux.kill_session"
-	MethodUpdateCheck      = "update.check"
-	MethodHostOverview     = "host.overview"
+	MethodDevicePing        = "device.ping"
+	MethodCommandExec       = "command.exec"
+	MethodCommandRead       = "command.read"
+	MethodReadQuery         = "read.query"
+	MethodProcessStart      = "process.start"
+	MethodProcessRead       = "process.read"
+	MethodProcessWrite      = "process.write"
+	MethodProcessWait       = "process.wait"
+	MethodProcessTerminate  = "process.terminate"
+	MethodProcessList       = "process.list"
+	MethodExecutionList     = "execution.list"
+	MethodExecutionGet      = "execution.get"
+	MethodFileRead          = "file.read"
+	MethodFileStat          = "file.stat"
+	MethodFileList          = "file.list"
+	MethodFileWrite         = "file.write"
+	MethodFileUpload        = "file.upload"
+	MethodFileDownload      = "file.download"
+	MethodDirectoryDownload = "directory.download"
+	MethodArchiveUpload     = "archive.upload"
+	MethodFileMove          = "file.move"
+	MethodFileDelete        = "file.delete"
+	MethodDirectoryCreate   = "directory.create"
+	MethodFileSearch        = "file.search"
+	MethodContentGrep       = "content.grep"
+	MethodTmuxSend          = "tmux.send"
+	MethodTmuxNewSession    = "tmux.new_session"
+	MethodTmuxKillSession   = "tmux.kill_session"
+	MethodUpdateCheck       = "update.check"
+	MethodHostOverview      = "host.overview"
 )
 
 // mutatingMethods are the methods that change Agent-side state. If the
@@ -60,6 +62,7 @@ var mutatingMethods = map[string]bool{
 	MethodProcessTerminate: true,
 	MethodFileWrite:        true,
 	MethodFileUpload:       true,
+	MethodArchiveUpload:    true,
 	MethodFileMove:         true,
 	MethodFileDelete:       true,
 	MethodDirectoryCreate:  true,
@@ -96,6 +99,9 @@ const (
 	// ErrSnapshotExpired is returned by file.read for an unknown, expired or
 	// already closed snapshot_id.
 	ErrSnapshotExpired = "snapshot_expired"
+	// ErrArchiveTooLarge is returned by directory.download when the compressed
+	// archive would exceed max_archive_bytes; no archive is kept.
+	ErrArchiveTooLarge = "archive_too_large"
 )
 
 // MaxRPCMessageBytes is the maximum size of a single WebSocket message

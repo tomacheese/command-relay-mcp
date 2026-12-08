@@ -74,7 +74,7 @@ func (h *FileHandlers) Download(ctx context.Context, raw json.RawMessage) (any, 
 	if p.DownloadID == "" {
 		return h.startDownload(ctx, path, p)
 	}
-	return h.downloadChunk(path, p)
+	return h.downloadChunk(path, p, false)
 }
 
 func (h *FileHandlers) startDownload(ctx context.Context, path string, p FileDownloadParams) (any, *proto.RPCError) {
@@ -141,7 +141,10 @@ func hashPinned(ctx context.Context, s *snapshot) (string, int64, error) {
 	}
 }
 
-func (h *FileHandlers) downloadChunk(path string, p FileDownloadParams) (any, *proto.RPCError) {
+// downloadChunk serves one chunk of a pinned snapshot. wantArchive says which
+// tool the caller is: a directory download and a file download must not read
+// each other's download_id.
+func (h *FileHandlers) downloadChunk(path string, p FileDownloadParams, wantArchive bool) (any, *proto.RPCError) {
 	encoding := p.Encoding
 	switch encoding {
 	case "":
@@ -175,7 +178,16 @@ func (h *FileHandlers) downloadChunk(path string, p FileDownloadParams) (any, *p
 		return nil, snapshotExpired()
 	}
 	if s.sha256 == "" {
+		if wantArchive {
+			return nil, invalidUpload("download_id was not opened by directory_download")
+		}
 		return nil, invalidUpload("download_id was not opened by file_download")
+	}
+	if s.archive != wantArchive {
+		if wantArchive {
+			return nil, invalidUpload("download_id was opened by file_download")
+		}
+		return nil, invalidUpload("download_id was opened by directory_download")
 	}
 	if s.path != path {
 		return nil, invalidUpload("download_id was opened for %s, not %s", s.path, path)
