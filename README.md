@@ -23,6 +23,7 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 - **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. `tmux_panes` lists each pane's ID, window name, current command, current working directory, and a trailing dead flag (`0` for a live pane, `1` for a pane whose program has exited under `remain-on-exit`). They return an unsupported error on a Windows Agent.
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
 - **Host processes:** `host_processes` lists every process on a Windows machine, not only the ones the Agent started (`process_list` is unchanged and still lists only those). Each entry has `pid`, `parent_pid`, `name`, `threads`, `working_set_bytes`, `private_bytes`, `cpu_user_ms`, `cpu_kernel_ms` and `started_at`, for all processes including when the Agent runs as a standard user. `path`, `owner` and `command_line` appear only when the Agent could obtain them. A standard-user Agent gets `owner` and `command_line` for its own processes only (`path` is available for most processes); installing with `--account user` gives fuller detail for that user's processes (for example a SteamVR, VRChat or Unity session), and a `LocalSystem` Agent reads more. `command_line` is cut at 2048 bytes (`command_line_truncated`) and can contain secrets passed as arguments. `name` is a case-insensitive substring of the image name and `limit` is 1 to 500 (default 100). Results are ordered by `pid`, `total_matched` counts every match and `truncated` reports a cut result. There is no paging, so narrow `name` instead. It returns an unsupported error on a Linux Agent, and `invalid_request: unknown method: host.processes` on an Agent that predates the tool.
+- **Host:** `host_overview` returns a device's OS name and version, uptime, physical memory and local disk space in one call (see [Host overview](#host-overview)).
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
@@ -33,6 +34,18 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 - `docker_logs`: the page size is `tail`. Forward pages merge stdout and stderr into one timestamp-ordered stream in `stdout`.
 - `journal_query`: the page size is `lines`. A page cut short by the output limit has no `next_cursor`; repeat the request with fewer `lines`. A Windows Agent rejects `cursor` and `order: oldest` as unsupported.
 - `tmux_capture`: the page size is `lines`, and `has_more` is exact. Cursors are row indexes counted from the oldest retained history row, so they shift if tmux evicts or clears history between calls, and a wrapped line that straddles a page boundary appears as two partial lines. A `next_cursor` from the default newest mode points after the whole visible area, so it can skip rows written later into a pane that is not yet full; start with `order: oldest` to read without gaps.
+
+### Host overview
+
+`host_overview` takes only `device_id` and replaces several separate `command_exec` reads. It is currently implemented for Windows Agents; any other Agent returns an unsupported error. It reads the OS directly (no shell, no elevation; the result is the same for a service running as SYSTEM and for a standard user) and returns:
+
+- `os`, `arch`: the Agent's `GOOS` and `GOARCH`.
+- `os_name`, `os_version`: for example `Windows 11` and `10.0.26200`. The name is derived from the build number and product type (build 22000 or later is Windows 11; a server edition is `Windows Server`), because the registry `ProductName` still says Windows 10 on Windows 11.
+- `uptime_seconds`: from `GetTickCount64`. It includes time spent asleep or hibernating, and with Fast Startup a shutdown does not reset it; only a restart does.
+- `memory`: `total_bytes` and `available_bytes` of physical memory.
+- `disks`: one entry per lettered fixed drive with `path` (for example `C:\`), `total_bytes` and `free_bytes`. Network and removable drives are skipped, because a network drive can block on an unresponsive server. `free_bytes` is the space available to the Agent's user, which a disk quota can make smaller than the volume's free space.
+
+A field the Agent cannot provide is omitted, not zero-filled. The tool is read-only, so `batch_call` accepts it as a fan-out.
 
 ## Filesystem tools
 
@@ -153,8 +166,21 @@ The result also has a `gateway` object describing the Gateway itself: `version`,
 - `version_skew` is `true` on a connected device whose `agent_version` differs from `gateway.version`, ignoring one leading `v`. It is omitted otherwise: for an offline device, for an Agent that reports no version, and always when the Gateway is an unreleased build (`gateway.version` is `dev`).
 - `capabilities.sandbox` is `{"supported": true}` when `command_read` works on that device, or `{"supported": false, "reason": "..."}` when it does not and the Agent knows why.
 - `capabilities.docker` and `capabilities.tmux` report whether the binary is on the Agent's `PATH`. They are omitted when the Agent does not report them (older Agents), so an omitted value means unknown, not unavailable.
+- `capabilities.tools` maps a tool name to `{"supported": true}` or `{"supported": false, "reason": "..."}`, so you can see which tools will work on a device without calling them. `reason` explains an unsupported tool, and on a supported one it describes a limit (for example paging in `journal_query` on Windows). Only tools whose support depends on the device are listed; a tool that is not listed has no known device-specific restriction. The whole `tools` object is omitted when the Agent does not report it (older Agents), so an omitted object means unknown, not unsupported. Like the other capabilities it is determined when the Agent starts, so installing or removing a binary later is not reflected until the Agent restarts, and the per-call check always decides.
 - `update` is the Agent's auto-update status (see [Auto-update status](#auto-update-status)); it is always present.
 - For an offline device, `capabilities`, `agent_version` and `update` come from its last report and may be stale.
+
+The Agent reports these tools in `capabilities.tools`:
+
+| Tools | Supported when |
+|---|---|
+| `command_read` | The sandbox works (the reason is the sandbox's, as in `capabilities.sandbox`) |
+| `git_status`, `git_diff`, `git_log` | `git` is on the Agent's `PATH` |
+| `docker_ps`, `docker_inspect`, `docker_logs` | `docker` is on the Agent's `PATH` |
+| `tmux_sessions`, `tmux_panes`, `tmux_capture`, `tmux_wait`, `tmux_send`, `tmux_new_session`, `tmux_kill_session` | `tmux` is on the Agent's `PATH`; never on Windows |
+| `systemd_status`, `systemd_units` | `systemctl` is on the Agent's `PATH`; always on Windows (Service Control Manager) |
+| `journal_query` | `journalctl` is on the Agent's `PATH`; always on Windows (Event Log), where `cursor` and `order` oldest are not supported |
+| `device_update_check` | Auto-update is enabled on the Agent |
 
 By default the list of known devices lives in memory, so a Gateway restart forgets offline devices. Set `DEVICE_REGISTRY_PATH` to a file path to keep it across restarts; in Docker, mount a volume for that path:
 

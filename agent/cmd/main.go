@@ -119,6 +119,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	tmuxHandlers := agent.NewTmuxHandlers()
 	updateHandlers := agent.NewUpdateHandlers(updater)
 	hostProcessHandlers := agent.NewHostProcessHandlers()
+	hostHandlers := agent.NewHostHandlers()
 
 	d := agent.NewDispatcher()
 	d.Handle(proto.MethodExecutionList, execHandlers.List)
@@ -138,6 +139,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodHostProcesses, hostProcessHandlers.List)
 	d.Handle(proto.MethodDevicePing, agent.Ping)
 	d.Handle(proto.MethodUpdateCheck, updateHandlers.Check)
+	d.Handle(proto.MethodHostOverview, hostHandlers.Overview)
 	d.Handle(proto.MethodFileRead, fileHandlers.Read)
 	d.Handle(proto.MethodFileStat, fileHandlers.Stat)
 	d.Handle(proto.MethodFileList, fileHandlers.List)
@@ -149,7 +151,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodFileSearch, fileHandlers.Search)
 	d.Handle(proto.MethodContentGrep, fileHandlers.Grep)
 
-	caps := buildCapabilities(runtime.GOOS, sandboxSupported, sandboxReason, exec.LookPath)
+	caps := buildCapabilities(runtime.GOOS, sandboxSupported, sandboxReason, updater.DisabledReason(), exec.LookPath)
 	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater)
 
 	log.Printf("agent: connecting to %s as device %q", cfg.GatewayURL, cfg.DeviceID)

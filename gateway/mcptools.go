@@ -49,6 +49,8 @@ type DeviceCapabilities struct {
 	// Docker and Tmux are omitted when the Agent did not report them.
 	Docker *bool `json:"docker,omitempty"`
 	Tmux   *bool `json:"tmux,omitempty"`
+	// Tools is omitted when the Agent did not report it.
+	Tools map[string]proto.ToolSupport `json:"tools,omitempty"`
 }
 
 type SandboxCapability struct {
@@ -75,6 +77,7 @@ func summarizeDevice(d DeviceInfo, gatewayVersion string) DeviceSummary {
 			Sandbox: SandboxCapability{Supported: d.Capabilities.CommandRead},
 			Docker:  d.Capabilities.Docker,
 			Tmux:    d.Capabilities.Tmux,
+			Tools:   d.Capabilities.Tools,
 		},
 	}
 	if !d.Capabilities.CommandRead {
@@ -134,7 +137,7 @@ func deviceCall(ctx context.Context, reg *Registry, deviceID, method string, par
 func NewMCPServer(reg *Registry) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "command-relay-mcp", Version: version.Version}, nil)
 
-	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them). It also shows the Agent's auto-update status in update: state (up_to_date, pending, failed, disabled, or unknown for an Agent that does not report it), latest_version, last_checked_at, and last_error when state is failed. Capabilities and update status of an offline device come from its last connection and may be stale. The result also has a gateway object with the Gateway's own version, started_at, uptime_seconds, connected_devices and known_devices. A connected device whose Agent version differs from the Gateway version has version_skew=true (omitted otherwise, and never reported by a development Gateway)."},
+	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them), and tools: per-tool supported and reason for the tools whose support depends on the device (a tool not listed there has no known device-specific restriction; tools is omitted when the Agent did not report it). It also shows the Agent's auto-update status in update: state (up_to_date, pending, failed, disabled, or unknown for an Agent that does not report it), latest_version, last_checked_at, and last_error when state is failed. Capabilities and update status of an offline device come from its last connection and may be stale. The result also has a gateway object with the Gateway's own version, started_at, uptime_seconds, connected_devices and known_devices. A connected device whose Agent version differs from the Gateway version has version_skew=true (omitted otherwise, and never reported by a development Gateway)."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, DevicesListResult, error) {
 			var out DevicesListResult
 			for _, d := range reg.List() {
@@ -173,6 +176,7 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerTmuxTools(server, reg)
 	registerWaitTools(server, reg)
 	registerUpdateTools(server, reg)
+	registerHostTools(server, reg)
 	registerBatchTool(server, reg)
 
 	return server
