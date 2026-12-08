@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"command-relay-mcp/agent"
@@ -27,6 +28,9 @@ type DeviceSummary struct {
 	AgentVersion string             `json:"agent_version,omitempty"`
 	Capabilities DeviceCapabilities `json:"capabilities"`
 	Update       UpdateSummary      `json:"update"`
+	// VersionSkew is true only for a connected device whose Agent version
+	// differs from the Gateway's; it is omitted otherwise.
+	VersionSkew bool `json:"version_skew,omitempty"`
 }
 
 // UpdateSummary is a device's auto-update status. State is "unknown" for an
@@ -52,9 +56,21 @@ type SandboxCapability struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-func summarizeDevice(d DeviceInfo) DeviceSummary {
+// versionSkewed reports whether an Agent version differs from the Gateway's.
+// An unreleased Gateway build or an Agent that reports no version is not
+// comparable. One leading "v" is ignored because the Gateway's version
+// string may carry it while the Agent's does not.
+func versionSkewed(gatewayVersion, agentVersion string) bool {
+	if agentVersion == "" || gatewayVersion == version.DevVersion {
+		return false
+	}
+	return strings.TrimPrefix(agentVersion, "v") != strings.TrimPrefix(gatewayVersion, "v")
+}
+
+func summarizeDevice(d DeviceInfo, gatewayVersion string) DeviceSummary {
 	s := DeviceSummary{
 		DeviceID: d.DeviceID, OS: d.OS, Arch: d.Arch, Connected: d.Connected, AgentVersion: d.AgentVersion,
+		VersionSkew: d.Connected && versionSkewed(gatewayVersion, d.AgentVersion),
 		Capabilities: DeviceCapabilities{
 			Sandbox: SandboxCapability{Supported: d.Capabilities.CommandRead},
 			Docker:  d.Capabilities.Docker,
@@ -74,7 +90,19 @@ func summarizeDevice(d DeviceInfo) DeviceSummary {
 	return s
 }
 
+// GatewaySummary is the Gateway's own state, so a version skew with its
+// Agents is visible from the MCP surface.
+type GatewaySummary struct {
+	Version string `json:"version"`
+	// StartedAt is an RFC3339 UTC time.
+	StartedAt        string `json:"started_at"`
+	UptimeSeconds    int64  `json:"uptime_seconds"`
+	ConnectedDevices int    `json:"connected_devices"`
+	KnownDevices     int    `json:"known_devices"`
+}
+
 type DevicesListResult struct {
+	Gateway GatewaySummary  `json:"gateway"`
 	Devices []DeviceSummary `json:"devices"`
 }
 
@@ -106,12 +134,19 @@ func deviceCall(ctx context.Context, reg *Registry, deviceID, method string, par
 func NewMCPServer(reg *Registry) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "command-relay-mcp", Version: version.Version}, nil)
 
-	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them). It also shows the Agent's auto-update status in update: state (up_to_date, pending, failed, disabled, or unknown for an Agent that does not report it), latest_version, last_checked_at, and last_error when state is failed. Capabilities and update status of an offline device come from its last connection and may be stale."},
+	mcp.AddTool(server, &mcp.Tool{Name: "devices_list", Description: "List every device the Gateway has seen, including ones that are offline now (connected=false, with last_seen_at). Each entry shows the Agent version and capabilities: sandbox (command_read support and why not), docker and tmux (omitted when the Agent did not report them). It also shows the Agent's auto-update status in update: state (up_to_date, pending, failed, disabled, or unknown for an Agent that does not report it), latest_version, last_checked_at, and last_error when state is failed. Capabilities and update status of an offline device come from its last connection and may be stale. The result also has a gateway object with the Gateway's own version, started_at, uptime_seconds, connected_devices and known_devices. A connected device whose Agent version differs from the Gateway version has version_skew=true (omitted otherwise, and never reported by a development Gateway)."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, DevicesListResult, error) {
 			var out DevicesListResult
 			for _, d := range reg.List() {
-				out.Devices = append(out.Devices, summarizeDevice(d))
+				out.Devices = append(out.Devices, summarizeDevice(d, version.Version))
+				if d.Connected {
+					out.Gateway.ConnectedDevices++
+				}
 			}
+			out.Gateway.KnownDevices = len(out.Devices)
+			out.Gateway.Version = version.Version
+			out.Gateway.StartedAt = reg.StartedAt().UTC().Format(time.RFC3339)
+			out.Gateway.UptimeSeconds = max(0, int64(reg.now().Sub(reg.StartedAt()).Seconds()))
 			return nil, out, nil
 		})
 

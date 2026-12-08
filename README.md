@@ -116,6 +116,9 @@ See the [Releases](../../releases) page for versioned tags.
 
 `devices_list` returns every device the Gateway has seen, not only the connected ones. Each entry has `device_id`, `os`, `arch`, `connected`, `agent_version`, `capabilities` and `update`; a device that is offline also has `last_seen_at` (RFC 3339, UTC), the time it last connected or disconnected.
 
+The result also has a `gateway` object describing the Gateway itself: `version`, `started_at` (RFC 3339, UTC), `uptime_seconds`, `connected_devices` and `known_devices`. The Gateway is updated separately from the Agents (Docker or watchtower owns its deployment), so use it to spot a Gateway that is older than its Agents.
+
+- `version_skew` is `true` on a connected device whose `agent_version` differs from `gateway.version`, ignoring one leading `v`. It is omitted otherwise: for an offline device, for an Agent that reports no version, and always when the Gateway is an unreleased build (`gateway.version` is `dev`).
 - `capabilities.sandbox` is `{"supported": true}` when `command_read` works on that device, or `{"supported": false, "reason": "..."}` when it does not and the Agent knows why.
 - `capabilities.docker` and `capabilities.tmux` report whether the binary is on the Agent's `PATH`. They are omitted when the Agent does not report them (older Agents), so an omitted value means unknown, not unavailable.
 - `update` is the Agent's auto-update status (see [Auto-update status](#auto-update-status)); it is always present.
