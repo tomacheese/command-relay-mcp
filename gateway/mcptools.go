@@ -170,6 +170,7 @@ func NewMCPServer(reg *Registry) *mcp.Server {
 	registerReadQueryTools(server, reg)
 	registerTmuxTools(server, reg)
 	registerUpdateTools(server, reg)
+	registerHostTools(server, reg)
 	registerBatchTool(server, reg)
 
 	return server

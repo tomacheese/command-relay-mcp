@@ -22,6 +22,7 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 - **systemd:** `systemd_status`, `systemd_units`, `journal_query` inspect the current user's services and unit logs. Journal reads are limited to 500 lines and the last 30 days. On a Windows Agent the same tools read the Service Control Manager (`systemd_status`, `systemd_units`) and the System and Application event logs (`journal_query`, matching events whose provider or event data names the service).
 - **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. `tmux_panes` lists each pane's ID, window name, current command, current working directory, and a trailing dead flag (`0` for a live pane, `1` for a pane whose program has exited under `remain-on-exit`). They return an unsupported error on a Windows Agent.
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
+- **Host:** `host_overview` returns a device's OS name and version, uptime, physical memory and local disk space in one call (see [Host overview](#host-overview)).
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
@@ -32,6 +33,18 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 - `docker_logs`: the page size is `tail`. Forward pages merge stdout and stderr into one timestamp-ordered stream in `stdout`.
 - `journal_query`: the page size is `lines`. A page cut short by the output limit has no `next_cursor`; repeat the request with fewer `lines`. A Windows Agent rejects `cursor` and `order: oldest` as unsupported.
 - `tmux_capture`: the page size is `lines`, and `has_more` is exact. Cursors are row indexes counted from the oldest retained history row, so they shift if tmux evicts or clears history between calls, and a wrapped line that straddles a page boundary appears as two partial lines. A `next_cursor` from the default newest mode points after the whole visible area, so it can skip rows written later into a pane that is not yet full; start with `order: oldest` to read without gaps.
+
+### Host overview
+
+`host_overview` takes only `device_id` and replaces several separate `command_exec` reads. It is currently implemented for Windows Agents; any other Agent returns an unsupported error. It reads the OS directly (no shell, no elevation; the result is the same for a service running as SYSTEM and for a standard user) and returns:
+
+- `os`, `arch`: the Agent's `GOOS` and `GOARCH`.
+- `os_name`, `os_version`: for example `Windows 11` and `10.0.26200`. The name is derived from the build number and product type (build 22000 or later is Windows 11; a server edition is `Windows Server`), because the registry `ProductName` still says Windows 10 on Windows 11.
+- `uptime_seconds`: from `GetTickCount64`. It includes time spent asleep or hibernating, and with Fast Startup a shutdown does not reset it; only a restart does.
+- `memory`: `total_bytes` and `available_bytes` of physical memory.
+- `disks`: one entry per lettered fixed drive with `path` (for example `C:\`), `total_bytes` and `free_bytes`. Network and removable drives are skipped, because a network drive can block on an unresponsive server. `free_bytes` is the space available to the Agent's user, which a disk quota can make smaller than the volume's free space.
+
+A field the Agent cannot provide is omitted, not zero-filled. The tool is read-only, so `batch_call` accepts it as a fan-out.
 
 ## Filesystem tools
 
