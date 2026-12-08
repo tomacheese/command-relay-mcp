@@ -231,6 +231,56 @@ func TestMCPServer_ReadQueryToolsAreReadOnlyAndRouteToAgent(t *testing.T) {
 	}
 }
 
+func TestMCPServer_ScheduledTasksRoutesToDeviceWithLimit(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	mcpSrv := httptest.NewServer(NewMCPHTTPHandlerNoAuth(reg))
+	defer mcpSrv.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.0"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpSrv.URL}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	var found *mcp.Tool
+	for _, tool := range tools.Tools {
+		if tool.Name == "scheduled_tasks" {
+			found = tool
+		}
+	}
+	if found == nil {
+		t.Fatal("scheduled_tasks is not registered")
+	}
+	if found.Annotations == nil || !found.Annotations.ReadOnlyHint {
+		t.Errorf("scheduled_tasks annotations = %+v, want ReadOnlyHint", found.Annotations)
+	}
+
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "scheduled_tasks",
+		Arguments: map[string]any{"device_id": "pine", "limit": 25},
+	})
+	if err != nil {
+		t.Fatalf("CallTool scheduled_tasks: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("scheduled_tasks returned tool error: %+v", result.Content)
+	}
+	if want := `{"operation":"scheduled_tasks","limit":25}`; d.lastReadQueryParams != want {
+		t.Fatalf("Agent params = %s, want %s", d.lastReadQueryParams, want)
+	}
+}
+
 func TestMCPServer_CommandExecCarriesClientContextID(t *testing.T) {
 	reg := NewRegistry()
 	wsSrv := newFakeAgentServer(t, reg)
@@ -525,6 +575,7 @@ type testDialedDevice struct {
 	lastFileUploadParams json.RawMessage
 	lastTmuxMethod       string
 	lastTmuxParams       string
+	lastReadQueryParams  string
 	lastCommandParams    json.RawMessage
 	lastExecGetParams    json.RawMessage
 }
@@ -574,6 +625,7 @@ func (d *testDialedDevice) serve() {
 			d.lastExecGetParams = req.Params
 			resp.Result = json.RawMessage(`{"execution":{},"process":{"state":"running","exit_code":null,"stdout":"ab","stderr":"","next_stdout_offset":5,"next_stderr_offset":0,"stdout_dropped_bytes":3,"stderr_dropped_bytes":0,"has_more_output":false}}`)
 		case proto.MethodReadQuery:
+			d.lastReadQueryParams = string(req.Params)
 			resp.Result = json.RawMessage(`{"stdout":"read query result","exit_code":0}`)
 		case proto.MethodTmuxSend:
 			d.lastTmuxMethod = req.Method

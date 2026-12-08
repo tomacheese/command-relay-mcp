@@ -13,7 +13,8 @@ import (
 
 // platformQuery maps the systemd/journal/tmux operations onto their Windows
 // counterparts: the Service Control Manager for services, the Event Log for
-// the journal, and an unsupported error for tmux. Everything else (git,
+// the journal, the Task Scheduler for scheduled_tasks, and an unsupported
+// error for tmux. Everything else (git,
 // docker, GitHub) falls through to the shared implementation.
 func (h *ReadQueryHandlers) platformQuery(ctx context.Context, p ReadQueryParams) (any, *proto.RPCError, bool) {
 	switch p.Operation {
@@ -28,6 +29,9 @@ func (h *ReadQueryHandlers) platformQuery(ctx context.Context, p ReadQueryParams
 		return result, rpcErr, true
 	case readQueryJournal:
 		result, rpcErr := h.queryEventLog(ctx, p)
+		return result, rpcErr, true
+	case readQueryScheduledTasks:
+		result, rpcErr := h.queryScheduledTasks(ctx, p)
 		return result, rpcErr, true
 	case readQueryTmuxSessions, readQueryTmuxPanes, readQueryTmuxCapture:
 		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "tmux is not available on Windows"}, true
