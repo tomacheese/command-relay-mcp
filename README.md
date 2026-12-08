@@ -22,6 +22,7 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 - **systemd:** `systemd_status`, `systemd_units`, `journal_query` inspect the current user's services and unit logs. Journal reads are limited to 500 lines and the last 30 days. On a Windows Agent the same tools read the Service Control Manager (`systemd_status`, `systemd_units`) and the System and Application event logs (`journal_query`, matching events whose provider or event data names the service).
 - **tmux:** `tmux_sessions`, `tmux_panes`, `tmux_capture` inspect existing sessions and read a bounded pane history without starting a tmux server. `tmux_panes` lists each pane's ID, window name, current command, current working directory, and a trailing dead flag (`0` for a live pane, `1` for a pane whose program has exited under `remain-on-exit`). They return an unsupported error on a Windows Agent.
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
+- **Host:** `host_overview` returns a one-call health snapshot of a device; see [Host overview](#host-overview).
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
 
@@ -77,6 +78,18 @@ The MCP endpoint rejects a request body above 4 MiB, so `file_write` cannot carr
 | Order of results | Directory walk order (lexical per directory) | Ascending path (`--sort path`); not guaranteed to equal the built-in order |
 
 Choose `builtin` when the answer must not depend on ignore or hidden-file rules or the scan cap must be strict, and `auto` or `ripgrep` for speed on large trees. The Agent runs the first `rg` on its `PATH` with a fixed argument vector (the caller cannot add flags), the same trust assumption as the `git`, `docker` and `tmux` read-only tools.
+
+### Host overview
+
+`host_overview` takes only a `device_id` and returns the host facts an inventory or health check usually collects with several `command_exec` calls. It is read-only (so `batch_call` fan-out accepts it) and reads the operating system directly (`/proc` and `statfs` on Linux, Win32 calls on Windows); it never runs `df`, `free`, `uptime` or any other command. An older Agent answers it with `invalid_request: unknown method: host.overview`.
+
+- `os`, `arch`, `hostname`, `docker` and `tmux`: the Go `GOOS` and `GOARCH` values, the host name, and whether `docker` and `tmux` are on the Agent's `PATH` (`tmux` is always `false` on Windows). `docker` and `tmux` are checked on every call.
+- `uptime_seconds`, `load_average` (`one`, `five`, `fifteen`) and `memory` (`total_bytes`, `available_bytes`): Linux reports all of them; Windows has no load average, so `load_average` is omitted there.
+- `filesystems`: one entry per mounted storage filesystem with `mount_point`, `fs_type`, `total_bytes` and `free_bytes`, sorted by `mount_point`. `free_bytes` is the space available to an unprivileged user, the figure `df` shows as `Avail`. On Linux, kernel pseudo filesystems and `squashfs` images are left out and bind mounts of one device appear once, but `tmpfs` and `overlay` are included, so filter on `fs_type` if you do not want them. On Windows, only fixed drives are listed.
+- A value the platform cannot provide is omitted, never zero-filled, so a missing `load_average` means "unknown" and `uptime_seconds: 0` means a host that has just booted.
+- Filesystem probing is bounded to 5 seconds. A mount that does not answer in time (typically a dead network share) is left out and `filesystems_incomplete` is `true`; the other fields are still returned. A mount whose earlier probe is still stuck is not probed again.
+
+Like the other read-only tools it is not an access-control boundary: the hostname and mount points it returns are also readable through `command_exec`.
 
 ## tmux input tools
 

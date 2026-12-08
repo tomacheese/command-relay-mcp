@@ -1,0 +1,148 @@
+package agent
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// pseudoFilesystems are kernel-internal filesystem types with no storage
+// behind them. squashfs is listed because its read-only images are always full.
+var pseudoFilesystems = map[string]bool{
+	"proc": true, "sysfs": true, "devtmpfs": true, "devpts": true,
+	"cgroup": true, "cgroup2": true, "securityfs": true, "debugfs": true,
+	"tracefs": true, "pstore": true, "bpf": true, "configfs": true,
+	"fusectl": true, "mqueue": true, "hugetlbfs": true, "autofs": true,
+	"binfmt_misc": true, "nsfs": true, "efivarfs": true, "selinuxfs": true,
+	"squashfs": true,
+}
+
+// mountEntry is one mount that may hold data. Device identifies the
+// underlying filesystem, so bind mounts of it can be collapsed.
+type mountEntry struct {
+	Device     string
+	MountPoint string
+	FSType     string
+}
+
+// parseUptime reads /proc/uptime and returns whole seconds.
+func parseUptime(data string) (int64, error) {
+	fields := strings.Fields(data)
+	if len(fields) == 0 {
+		return 0, fmt.Errorf("uptime: empty input")
+	}
+	seconds, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return 0, fmt.Errorf("uptime: invalid value %q", fields[0])
+	}
+	return int64(seconds), nil
+}
+
+// parseLoadAvg reads the first three fields of /proc/loadavg.
+func parseLoadAvg(data string) (HostLoadAverage, error) {
+	fields := strings.Fields(data)
+	if len(fields) < 3 {
+		return HostLoadAverage{}, fmt.Errorf("loadavg: want at least 3 fields, got %d", len(fields))
+	}
+	var values [3]float64
+	for i := range values {
+		v, err := strconv.ParseFloat(fields[i], 64)
+		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return HostLoadAverage{}, fmt.Errorf("loadavg: invalid field %d %q", i+1, fields[i])
+		}
+		values[i] = v
+	}
+	return HostLoadAverage{One: values[0], Five: values[1], Fifteen: values[2]}, nil
+}
+
+// parseMemInfo reads MemTotal and, when present, MemAvailable from
+// /proc/meminfo. Both are reported in kB by the kernel.
+func parseMemInfo(data string) (HostMemory, error) {
+	var total uint64
+	var available *uint64
+	haveTotal := false
+	for _, line := range strings.Split(data, "\n") {
+		name, rest, ok := strings.Cut(line, ":")
+		if !ok || (name != "MemTotal" && name != "MemAvailable") {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) != 2 || fields[1] != "kB" {
+			return HostMemory{}, fmt.Errorf("meminfo: malformed %s line %q", name, line)
+		}
+		kb, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil || kb > math.MaxUint64/1024 {
+			return HostMemory{}, fmt.Errorf("meminfo: invalid %s value %q", name, fields[0])
+		}
+		if name == "MemTotal" {
+			total, haveTotal = kb*1024, true
+		} else {
+			v := kb * 1024
+			available = &v
+		}
+	}
+	if !haveTotal {
+		return HostMemory{}, fmt.Errorf("meminfo: MemTotal not found")
+	}
+	return HostMemory{TotalBytes: total, AvailableBytes: available}, nil
+}
+
+// parseMountInfo reads /proc/self/mountinfo. The layout is
+// "id parent major:minor root mountpoint options [optional...] - fstype source superoptions".
+// Pseudo filesystems are dropped, then repeated devices (bind mounts,
+// btrfs subvolumes) keep their first mount point. The result is sorted by
+// mount point.
+func parseMountInfo(data string) ([]mountEntry, error) {
+	var entries []mountEntry
+	seen := map[string]bool{}
+	for _, line := range strings.Split(data, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		sep := -1
+		for i := 6; i < len(fields); i++ {
+			if fields[i] == "-" {
+				sep = i
+				break
+			}
+		}
+		if sep < 0 || sep+1 >= len(fields) {
+			return nil, fmt.Errorf("mountinfo: malformed line %q", line)
+		}
+		fsType := fields[sep+1]
+		if pseudoFilesystems[fsType] {
+			continue
+		}
+		device := fields[2]
+		if seen[device] {
+			continue
+		}
+		seen[device] = true
+		entries = append(entries, mountEntry{Device: device, MountPoint: unescapeMountField(fields[4]), FSType: fsType})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].MountPoint < entries[j].MountPoint })
+	return entries, nil
+}
+
+// unescapeMountField decodes the \ooo octal escapes the kernel uses for
+// space, tab, newline and backslash in mountinfo paths.
+func unescapeMountField(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+4 <= len(s) {
+			if v, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}

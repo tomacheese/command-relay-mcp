@@ -44,6 +44,7 @@ const (
 	MethodTmuxNewSession   = "tmux.new_session"
 	MethodTmuxKillSession  = "tmux.kill_session"
 	MethodUpdateCheck      = "update.check"
+	MethodHostOverview     = "host.overview"
 )
 
 // mutatingMethods are the methods that change Agent-side state. If the
