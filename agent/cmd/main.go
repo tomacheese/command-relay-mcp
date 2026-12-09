@@ -145,6 +145,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodUpdateCheck, updateHandlers.Check)
 	d.Handle(proto.MethodHostOverview, hostHandlers.Overview)
 	d.Handle(proto.MethodProcessSnapshot, hostHandlers.ProcessSnapshot)
+	d.Handle(proto.MethodScreenCapture, hostHandlers.ScreenCapture)
 	d.Handle(proto.MethodNetworkDNSLookup, networkHandlers.DNSLookup)
 	d.Handle(proto.MethodNetworkTCPProbe, networkHandlers.TCPProbe)
 	d.Handle(proto.MethodNetworkHTTPProbe, networkHandlers.HTTPProbe)

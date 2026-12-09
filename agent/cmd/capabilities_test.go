@@ -76,8 +76,9 @@ func TestBuildCapabilitiesToolsLinuxWithEverything(t *testing.T) {
 	caps := buildCapabilities("linux", true, "", "", stubLookPath("git", "docker", "tmux", "systemctl", "journalctl"))
 	all := append(append(append([]string{"command_read", "systemd_status", "systemd_units", "systemd_timers", "journal_query", "device_update_check"}, gitTools...), dockerTools...), tmuxTools...)
 	wantTools(t, caps.Tools, all, proto.ToolSupport{Supported: true})
-	if len(caps.Tools) != len(all) {
-		t.Fatalf("Tools has %d entries, want %d: %+v", len(caps.Tools), len(all), caps.Tools)
+	wantTools(t, caps.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "screen_capture is not available on linux"})
+	if len(caps.Tools) != len(all)+1 {
+		t.Fatalf("Tools has %d entries, want %d (every tool plus the unsupported screen_capture): %+v", len(caps.Tools), len(all)+1, caps.Tools)
 	}
 }
 
@@ -90,6 +91,22 @@ func TestBuildCapabilitiesToolsLinuxWithNothing(t *testing.T) {
 	wantTools(t, caps.Tools, []string{"systemd_status", "systemd_units", "systemd_timers"}, proto.ToolSupport{Reason: "systemctl not found on PATH"})
 	wantTools(t, caps.Tools, []string{"journal_query"}, proto.ToolSupport{Reason: "journalctl not found on PATH"})
 	wantTools(t, caps.Tools, []string{"device_update_check"}, proto.ToolSupport{Reason: "auto-update is disabled: dev build"})
+}
+
+func TestBuildCapabilitiesScreenCapture(t *testing.T) {
+	linux := buildCapabilities("linux", true, "", "", stubLookPath())
+	wantTools(t, linux.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "screen_capture is not available on linux"})
+
+	old := screenCaptureUnavailableReason
+	defer func() { screenCaptureUnavailableReason = old }()
+
+	screenCaptureUnavailableReason = func() string { return "" }
+	system := buildCapabilities("windows", true, "", "", stubLookPath())
+	wantTools(t, system.Tools, []string{"screen_capture"}, proto.ToolSupport{Supported: true})
+
+	screenCaptureUnavailableReason = func() string { return "not running as LocalSystem" }
+	standard := buildCapabilities("windows", true, "", "", stubLookPath())
+	wantTools(t, standard.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "not running as LocalSystem"})
 }
 
 func TestBuildCapabilitiesToolsWindows(t *testing.T) {

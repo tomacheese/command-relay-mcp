@@ -51,6 +51,7 @@ const (
 	MethodUpdateCheck       = "update.check"
 	MethodHostOverview      = "host.overview"
 	MethodProcessSnapshot   = "process.snapshot"
+	MethodScreenCapture     = "screen.capture"
 
 	MethodNetworkDNSLookup      = "network.dns_lookup"
 	MethodNetworkTCPProbe       = "network.tcp_probe"
@@ -109,6 +110,15 @@ const (
 	// ErrArchiveTooLarge is returned by directory.download when the compressed
 	// archive would exceed max_archive_bytes; no archive is kept.
 	ErrArchiveTooLarge = "archive_too_large"
+	// ErrNoInteractiveSession is returned by screen.capture when the machine
+	// has no console session to capture.
+	ErrNoInteractiveSession = "no_interactive_session"
+	// ErrCaptureFailed is returned by screen.capture when the capture helper
+	// failed; the message carries the cause.
+	ErrCaptureFailed = "capture_failed"
+	// ErrScreenshotTooLarge is returned by screen.capture when the encoded
+	// image would exceed MaxScreenCaptureBytes.
+	ErrScreenshotTooLarge = "screenshot_too_large"
 )
 
 // MaxRPCMessageBytes is the maximum size of a single WebSocket message

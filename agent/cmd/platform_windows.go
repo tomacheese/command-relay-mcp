@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/sys/windows/svc"
 
+	"command-relay-mcp/agent"
 	"command-relay-mcp/internal/selfupdate"
 	"command-relay-mcp/internal/winsvc"
 )
@@ -22,6 +23,8 @@ func platformMain(args []string) bool {
 			"status":    runStatus,
 		}
 		switch sub := args[1]; sub {
+		case agent.ScreenHelperArg:
+			os.Exit(agent.RunScreenHelper(args[1:]))
 		case "install":
 			exitWith(runInstall(args[2:]))
 		case "run":

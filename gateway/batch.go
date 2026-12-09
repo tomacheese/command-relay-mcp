@@ -53,6 +53,9 @@ var batchProtoCodes = []string{
 	proto.ErrSnapshotChanged,
 	proto.ErrSnapshotExpired,
 	proto.ErrArchiveTooLarge,
+	proto.ErrNoInteractiveSession,
+	proto.ErrCaptureFailed,
+	proto.ErrScreenshotTooLarge,
 }
 
 // schemaValidationPrefix starts the text of the SDK's input-schema
