@@ -172,6 +172,42 @@ func TestScreenCaptureToolSurfacesAgentError(t *testing.T) {
 	}
 }
 
+func TestScreenCaptureToolSurfacesUserAccountErrors(t *testing.T) {
+	for _, code := range []string{proto.ErrSecureDesktopActive, proto.ErrCaptureHelperUnavailable} {
+		e := newBatchEnv(t)
+		e.addDevice("win", func(deviceID string, req proto.Request) (json.RawMessage, *proto.RPCError, bool) {
+			return nil, &proto.RPCError{Code: code, Message: "reason"}, true
+		})
+		res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: "screen_capture", Arguments: map[string]any{"device_id": "win"}})
+		if err != nil {
+			t.Fatalf("CallTool: %v", err)
+		}
+		if want := code + ": reason"; errorText(t, res) != want {
+			t.Errorf("error = %q, want %q", errorText(t, res), want)
+		}
+	}
+}
+
+func TestScreenCaptureToolDescriptionNamesEveryErrorCode(t *testing.T) {
+	e := newBatchEnv(t)
+	tools, err := e.session.ListTools(e.ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name != "screen_capture" {
+			continue
+		}
+		for _, code := range []string{proto.ErrNoInteractiveSession, proto.ErrSecureDesktopActive, proto.ErrCaptureHelperUnavailable, proto.ErrCaptureFailed, proto.ErrScreenshotTooLarge} {
+			if !strings.Contains(tool.Description, code) {
+				t.Errorf("screen_capture description does not mention %q", code)
+			}
+		}
+		return
+	}
+	t.Fatal("screen_capture is not listed")
+}
+
 func TestScreenCaptureThroughBatchCallReturnsMetadataWithoutImage(t *testing.T) {
 	e := newBatchEnv(t)
 	addScreenDevice(e, "win")

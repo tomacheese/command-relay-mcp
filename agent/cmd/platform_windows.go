@@ -25,6 +25,8 @@ func platformMain(args []string) bool {
 		switch sub := args[1]; sub {
 		case agent.ScreenHelperArg:
 			os.Exit(agent.RunScreenHelper(args[1:]))
+		case agent.ScreenResidentArg:
+			os.Exit(agent.RunScreenResident(args[1:]))
 		case "install":
 			exitWith(runInstall(args[2:]))
 		case "run":

@@ -97,16 +97,26 @@ func TestBuildCapabilitiesScreenCapture(t *testing.T) {
 	linux := buildCapabilities("linux", true, "", "", stubLookPath())
 	wantTools(t, linux.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "screen_capture is not available on linux"})
 
-	old := screenCaptureUnavailableReason
-	defer func() { screenCaptureUnavailableReason = old }()
+	oldReason, oldSystem := screenCaptureUnavailableReason, screenCaptureLocalSystem
+	defer func() { screenCaptureUnavailableReason, screenCaptureLocalSystem = oldReason, oldSystem }()
 
 	screenCaptureUnavailableReason = func() string { return "" }
+	screenCaptureLocalSystem = func() bool { return true }
 	system := buildCapabilities("windows", true, "", "", stubLookPath())
 	wantTools(t, system.Tools, []string{"screen_capture"}, proto.ToolSupport{Supported: true})
 
-	screenCaptureUnavailableReason = func() string { return "not running as LocalSystem" }
-	standard := buildCapabilities("windows", true, "", "", stubLookPath())
-	wantTools(t, standard.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "not running as LocalSystem"})
+	screenCaptureLocalSystem = func() bool { return false }
+	registered := buildCapabilities("windows", true, "", "", stubLookPath())
+	wantTools(t, registered.Tools, []string{"screen_capture"}, proto.ToolSupport{
+		Supported: true,
+		Reason:    "normal desktop only: the secure desktop (lock screen, logon screen, UAC) is not captured when the Agent runs as a user account",
+	})
+
+	screenCaptureUnavailableReason = func() string {
+		return "the screen capture helper is not registered: reinstall the service with --account user"
+	}
+	unregistered := buildCapabilities("windows", true, "", "", stubLookPath())
+	wantTools(t, unregistered.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "the screen capture helper is not registered: reinstall the service with --account user"})
 }
 
 func TestBuildCapabilitiesToolsWindows(t *testing.T) {

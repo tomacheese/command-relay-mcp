@@ -9,6 +9,7 @@ import (
 	"image"
 	"os"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -26,6 +27,7 @@ var (
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procOpenInputDesktop              = user32.NewProc("OpenInputDesktop")
 	procSetThreadDesktop              = user32.NewProc("SetThreadDesktop")
+	procGetThreadDesktop              = user32.NewProc("GetThreadDesktop")
 	procCloseDesktop                  = user32.NewProc("CloseDesktop")
 	procEnumDisplayMonitors           = user32.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoW               = user32.NewProc("GetMonitorInfoW")
@@ -93,26 +95,58 @@ func RunScreenHelper(args []string) int {
 	return 0
 }
 
+var (
+	dpiAwarenessOnce sync.Once
+	dpiAwarenessErr  error
+)
+
+// setDpiAwareness is process-wide and a resident helper captures many times,
+// so the first outcome is kept instead of setting it again per capture.
+func setDpiAwareness() error {
+	dpiAwarenessOnce.Do(func() {
+		if err := procSetProcessDpiAwarenessContext.Find(); err != nil {
+			dpiAwarenessErr = fmt.Errorf("per-monitor DPI awareness is not available: %w", err)
+			return
+		}
+		if r, _, callErr := procSetProcessDpiAwarenessContext.Call(dpiAwarenessPerMonitorV2); r == 0 {
+			dpiAwarenessErr = fmt.Errorf("SetProcessDpiAwarenessContext: %w", callErr)
+		}
+	})
+	return dpiAwarenessErr
+}
+
 func captureForHelper(args []string) (proto.ScreenCaptureResult, error) {
 	p, stage, err := parseScreenHelperArgs(args)
 	if err != nil {
 		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: err.Error()}
 	}
+	return captureScreenStage(p, stage)
+}
+
+// captureScreenStage grabs one monitor with the calling OS thread locked and
+// never unlocked: the thread desktop is per thread, and the runtime discards a
+// thread that stays locked when its goroutine ends, so the next capture gets a
+// fresh thread that has no desktop attached yet.
+func captureScreenStage(p screenParams, stage string) (proto.ScreenCaptureResult, error) {
 	// Without this a scaled display silently yields a cropped top-left region.
-	if err := procSetProcessDpiAwarenessContext.Find(); err != nil {
-		return proto.ScreenCaptureResult{}, fmt.Errorf("per-monitor DPI awareness is not available: %w", err)
-	}
-	if r, _, callErr := procSetProcessDpiAwarenessContext.Call(dpiAwarenessPerMonitorV2); r == 0 {
-		return proto.ScreenCaptureResult{}, fmt.Errorf("SetProcessDpiAwarenessContext: %w", callErr)
+	if err := setDpiAwareness(); err != nil {
+		return proto.ScreenCaptureResult{}, err
 	}
 
-	// The thread desktop is per thread, and the capture must run on it.
 	runtime.LockOSThread()
+	original, _, _ := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
 	desktop, err := attachInputDesktop(stage)
 	if err != nil {
 		return proto.ScreenCaptureResult{}, err
 	}
-	defer procCloseDesktop.Call(desktop)
+	// CloseDesktop fails while the thread still uses the desktop, which would
+	// leak one handle per capture in the long-lived resident helper.
+	defer func() {
+		if original != 0 {
+			procSetThreadDesktop.Call(original)
+		}
+		procCloseDesktop.Call(desktop)
+	}()
 
 	monitors, err := enumerateMonitors()
 	if err != nil {

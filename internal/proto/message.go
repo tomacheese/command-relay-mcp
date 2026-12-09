@@ -113,6 +113,14 @@ const (
 	// ErrNoInteractiveSession is returned by screen.capture when the machine
 	// has no console session to capture.
 	ErrNoInteractiveSession = "no_interactive_session"
+	// ErrSecureDesktopActive is returned by screen.capture when the Agent runs
+	// as a user account and the secure desktop (lock screen, UAC prompt) has
+	// the input, which only a SYSTEM Agent can capture.
+	ErrSecureDesktopActive = "secure_desktop_active"
+	// ErrCaptureHelperUnavailable is returned by screen.capture when the
+	// resident capture helper of a user-account Agent is not reachable in the
+	// console session.
+	ErrCaptureHelperUnavailable = "capture_helper_unavailable"
 	// ErrCaptureFailed is returned by screen.capture when the capture helper
 	// failed; the message carries the cause.
 	ErrCaptureFailed = "capture_failed"
