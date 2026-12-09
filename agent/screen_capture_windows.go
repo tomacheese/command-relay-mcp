@@ -43,19 +43,28 @@ func isLocalSystem() bool {
 	return err == nil && user.User.Sid.Equals(system)
 }
 
-// ScreenCaptureUnavailableReason says why screen.capture cannot work in this
-// process, or returns "" when it can.
+// ScreenCaptureIsLocalSystem reports whether the Agent runs as LocalSystem,
+// which is the only account whose capture path also reaches the secure
+// desktop.
+func ScreenCaptureIsLocalSystem() bool { return isLocalSystem() }
+
+// ScreenCaptureUnavailableReason says why screen.capture has no capture path
+// in this process, or returns "" when it has one. A user-account Agent has one
+// when the resident helper is registered for logon; whether the helper runs
+// right now is reported by the call itself.
 func ScreenCaptureUnavailableReason() string {
-	if !isLocalSystem() {
-		return "not running as LocalSystem"
+	if isLocalSystem() {
+		return ""
 	}
-	return ""
+	value, err := readScreenRunValue()
+	exe, exeErr := os.Executable()
+	if exeErr != nil {
+		return "locate the Agent executable: " + exeErr.Error()
+	}
+	return screenCaptureReason(false, value, err, exe)
 }
 
 func platformCaptureScreen(ctx context.Context, p screenParams) (proto.ScreenCaptureResult, error) {
-	if reason := ScreenCaptureUnavailableReason(); reason != "" {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrUnsupported, Message: reason}
-	}
 	select {
 	case screenSem <- struct{}{}:
 		defer func() { <-screenSem }()
@@ -66,6 +75,11 @@ func platformCaptureScreen(ctx context.Context, p screenParams) (proto.ScreenCap
 	defer cancel()
 
 	started := time.Now()
+	if !isLocalSystem() {
+		res, err := captureViaResident(ctx, p)
+		logScreenCapture(screenStageResident, res, err, time.Since(started))
+		return res, err
+	}
 	session := windows.WTSGetActiveConsoleSessionId()
 	if session == noConsoleSession {
 		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrNoInteractiveSession, Message: "the machine has no console session to capture"}

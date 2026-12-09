@@ -54,6 +54,8 @@ var batchProtoCodes = []string{
 	proto.ErrSnapshotExpired,
 	proto.ErrArchiveTooLarge,
 	proto.ErrNoInteractiveSession,
+	proto.ErrSecureDesktopActive,
+	proto.ErrCaptureHelperUnavailable,
 	proto.ErrCaptureFailed,
 	proto.ErrScreenshotTooLarge,
 }

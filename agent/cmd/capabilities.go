@@ -6,8 +6,15 @@ import (
 )
 
 // screenCaptureUnavailableReason is a variable so tests can simulate a
-// Windows Agent that does or does not run as LocalSystem on any host.
+// Windows Agent with or without a capture path (LocalSystem, or a user account
+// whose capture helper is registered) on any host.
 var screenCaptureUnavailableReason = agent.ScreenCaptureUnavailableReason
+
+// screenCaptureLocalSystem is a variable for the same reason; only a
+// LocalSystem Agent also captures the secure desktop.
+var screenCaptureLocalSystem = agent.ScreenCaptureIsLocalSystem
+
+const screenCaptureUserAccountLimit = "normal desktop only: the secure desktop (lock screen, logon screen, UAC) is not captured when the Agent runs as a user account"
 
 // detectDockerTmux looks docker and tmux up on PATH because the read-only
 // tools run them by bare name. tmux is never reported on Windows: its handlers
@@ -80,10 +87,13 @@ func buildToolSupport(goos string, sandboxSupported bool, sandboxReason, updateD
 	}
 
 	if windows {
-		if reason := screenCaptureUnavailableReason(); reason != "" {
+		switch reason := screenCaptureUnavailableReason(); {
+		case reason != "":
 			set(proto.ToolSupport{Reason: reason}, "screen_capture")
-		} else {
+		case screenCaptureLocalSystem():
 			set(proto.ToolSupport{Supported: true}, "screen_capture")
+		default:
+			set(proto.ToolSupport{Supported: true, Reason: screenCaptureUserAccountLimit}, "screen_capture")
 		}
 	} else {
 		set(proto.ToolSupport{Reason: "screen_capture is not available on " + goos}, "screen_capture")

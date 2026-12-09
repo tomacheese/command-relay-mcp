@@ -9,6 +9,9 @@ import (
 	"command-relay-mcp/internal/proto"
 )
 
+// ScreenCaptureIsLocalSystem is always false: LocalSystem is a Windows account.
+func ScreenCaptureIsLocalSystem() bool { return false }
+
 // ScreenCaptureUnavailableReason says why screen.capture cannot work in this
 // process, or returns "" when it can.
 func ScreenCaptureUnavailableReason() string {

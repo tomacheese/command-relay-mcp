@@ -19,6 +19,9 @@ const ScreenHelperArg = "--screen-capture-helper"
 const (
 	screenStageUser   = "user"
 	screenStageSystem = "system"
+	// screenStageResident only labels the log line of a call served by the
+	// resident helper, which captures with the user stage.
+	screenStageResident = "user-resident"
 )
 
 // Helper error kinds in screenHelperError.Kind.

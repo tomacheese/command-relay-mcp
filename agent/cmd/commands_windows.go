@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/mgr"
 
+	"command-relay-mcp/agent"
 	"command-relay-mcp/internal/backend"
 	"command-relay-mcp/internal/winsvc"
 )
@@ -107,9 +108,50 @@ func runInstall(args []string) error {
 		return err
 	}
 
+	if opts.Account == accountUser {
+		registerScreenHelper(exePath)
+	}
+
 	fmt.Printf("installed service %s (%s) running %s\n", winsvc.Name, accountLabel(account), exePath)
 	fmt.Printf("data directory: %s\nstart it with: %s start\n", dataDir, filepath.Base(exePath))
 	return nil
+}
+
+// registerScreenHelper is best effort: screen_capture is optional, and the
+// device's tools.screen_capture capability reports a missing registration.
+func registerScreenHelper(exePath string) {
+	if err := agent.RegisterScreenHelper(exePath); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: the screen capture helper was not registered: %v\n", err)
+		return
+	}
+	fmt.Println("registered the screen capture helper for logon (it starts at the next logon)")
+}
+
+// removeScreenHelper stops the invoking user's resident helper, which keeps
+// the installed image open, and removes its logon registration.
+func removeScreenHelper(installedExe string) {
+	if installedExe == "" {
+		fmt.Fprintln(os.Stderr, "warning: cannot read the installed executable path from the service; a running screen capture helper was not stopped")
+	} else if err := agent.StopScreenHelpers(installedExe); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: the screen capture helper was not stopped: %v\n", err)
+	}
+	if err := agent.UnregisterScreenHelper(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: the screen capture helper logon registration was not removed: %v\n", err)
+	}
+}
+
+// installedExecutable reads the service's executable path, or "" when the
+// service configuration cannot be read.
+func installedExecutable(s *mgr.Service) string {
+	config, err := s.Config()
+	if err != nil {
+		return ""
+	}
+	args, err := windows.DecomposeCommandLine(config.BinaryPathName)
+	if err != nil || len(args) == 0 {
+		return ""
+	}
+	return args[0]
 }
 
 func accountLabel(account string) string {
@@ -212,10 +254,12 @@ func runUninstall() error {
 	} else {
 		fmt.Fprintln(os.Stderr, "warning: cannot read HISTORY_DB_PATH from the service environment; only the fixed drive roots will be revoked, not COMMAND_READ_ROOTS entries")
 	}
+	installedExe := installedExecutable(s)
 	if err := s.Delete(); err != nil {
 		return fmt.Errorf("delete service %s: %w", winsvc.Name, err)
 	}
 	fmt.Printf("removed service %s; the install and data directories were left in place\n", winsvc.Name)
+	removeScreenHelper(installedExe)
 	if err := revokeSandboxGrants(backend.AppContainerProfileName, statePath); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: the command_read sandbox grants were not fully removed: %v\n", err)
 	}
