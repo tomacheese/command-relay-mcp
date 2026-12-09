@@ -1,6 +1,13 @@
 package main
 
-import "command-relay-mcp/internal/proto"
+import (
+	"command-relay-mcp/agent"
+	"command-relay-mcp/internal/proto"
+)
+
+// screenCaptureUnavailableReason is a variable so tests can simulate a
+// Windows Agent that does or does not run as LocalSystem on any host.
+var screenCaptureUnavailableReason = agent.ScreenCaptureUnavailableReason
 
 // detectDockerTmux looks docker and tmux up on PATH because the read-only
 // tools run them by bare name. tmux is never reported on Windows: its handlers
@@ -70,6 +77,16 @@ func buildToolSupport(goos string, sandboxSupported bool, sandboxReason, updateD
 		set(onPath("tmux"), tmuxNames...)
 		set(onPath("systemctl"), "systemd_status", "systemd_units", "systemd_timers")
 		set(onPath("journalctl"), "journal_query")
+	}
+
+	if windows {
+		if reason := screenCaptureUnavailableReason(); reason != "" {
+			set(proto.ToolSupport{Reason: reason}, "screen_capture")
+		} else {
+			set(proto.ToolSupport{Supported: true}, "screen_capture")
+		}
+	} else {
+		set(proto.ToolSupport{Reason: "screen_capture is not available on " + goos}, "screen_capture")
 	}
 
 	if updateDisabledReason == "" {

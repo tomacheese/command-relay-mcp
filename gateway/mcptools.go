@@ -211,6 +211,7 @@ func newToolServer(reg *Registry) *mcp.Server {
 	registerUpdateTools(server, reg)
 	registerHostTools(server, reg)
 	registerProcessSnapshotTool(server, reg)
+	registerScreenCaptureTool(server, reg)
 	registerNetworkTools(server, reg)
 
 	return server
