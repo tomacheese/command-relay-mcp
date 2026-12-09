@@ -31,6 +31,13 @@ func TestWindowsQuery_TmuxIsUnsupported(t *testing.T) {
 	}
 }
 
+func TestWindowsQuery_SystemdTimersAreUnsupported(t *testing.T) {
+	_, rpcErr := queryWindows(t, ReadQueryParams{Operation: readQuerySystemdTimers, Scope: "system"})
+	if rpcErr == nil || rpcErr.Code != proto.ErrUnsupported || rpcErr.Message != "systemd timers are not available on Windows" {
+		t.Fatalf("error = %+v, want unsupported", rpcErr)
+	}
+}
+
 func TestWindowsQuery_ServiceStatusOfRunningService(t *testing.T) {
 	result, rpcErr := queryWindows(t, ReadQueryParams{Operation: readQuerySystemdStatus, Unit: "EventLog"})
 	if rpcErr != nil {

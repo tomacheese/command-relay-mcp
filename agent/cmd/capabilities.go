@@ -62,12 +62,13 @@ func buildToolSupport(goos string, sandboxSupported bool, sandboxReason, updateD
 	tmuxNames := []string{"tmux_sessions", "tmux_panes", "tmux_capture", "tmux_wait", "tmux_send", "tmux_new_session", "tmux_kill_session"}
 	if windows {
 		set(proto.ToolSupport{Reason: "tmux is not available on Windows"}, tmuxNames...)
-		// The Windows Agent answers these from the Service Control Manager and the Event Log.
+		// The Windows Agent answers these from the Service Control Manager and the Event Log; systemd_timers has no Windows counterpart here.
 		set(proto.ToolSupport{Supported: true}, "systemd_status", "systemd_units")
+		set(proto.ToolSupport{Reason: "systemd timers are not available on Windows"}, "systemd_timers")
 		set(proto.ToolSupport{Supported: true, Reason: "cursor and order oldest are not supported on Windows"}, "journal_query")
 	} else {
 		set(onPath("tmux"), tmuxNames...)
-		set(onPath("systemctl"), "systemd_status", "systemd_units")
+		set(onPath("systemctl"), "systemd_status", "systemd_units", "systemd_timers")
 		set(onPath("journalctl"), "journal_query")
 	}
 

@@ -44,6 +44,7 @@ const (
 	readQueryDockerStats    = "docker_stats"
 	readQuerySystemdStatus  = "systemd_status"
 	readQuerySystemdUnits   = "systemd_units"
+	readQuerySystemdTimers  = "systemd_timers"
 	readQueryJournal        = "journal_query"
 	readQueryScheduledTasks = "scheduled_tasks"
 	readQueryTmuxSessions   = "tmux_sessions"
@@ -91,6 +92,9 @@ type ReadQueryParams struct {
 	// Level filters journal_query on every Agent; Channel on a Windows Agent only.
 	Level   string `json:"level,omitempty"`
 	Channel string `json:"channel,omitempty"`
+	// Scope selects the systemd manager (user or system) for the systemd and
+	// journal operations. Empty means user. It has no effect on a Windows Agent, which still rejects an invalid value.
+	Scope string `json:"scope,omitempty"`
 }
 
 // ReadQueryResult is the bounded output of one fixed read operation.
@@ -154,6 +158,9 @@ func (h *ReadQueryHandlers) Query(ctx context.Context, raw json.RawMessage) (any
 		return nil, rpcErr
 	}
 	if rpcErr := validateJournalSelectors(p); rpcErr != nil {
+		return nil, rpcErr
+	}
+	if rpcErr := validateScope(p); rpcErr != nil {
 		return nil, rpcErr
 	}
 	if result, rpcErr, handled := h.platformQuery(ctx, p); handled {
@@ -225,6 +232,32 @@ func validateJournalSelectors(p ReadQueryParams) *proto.RPCError {
 		return invalidReadQuery("level and channel are only supported by journal_query")
 	}
 	return nil
+}
+
+// validateScope runs before platform dispatch so a Windows Agent rejects the
+// same malformed input a Linux Agent does.
+func validateScope(p ReadQueryParams) *proto.RPCError {
+	switch p.Scope {
+	case "":
+		return nil
+	case "user", "system":
+	default:
+		return invalidReadQuery(`scope must be "user" or "system"`)
+	}
+	switch p.Operation {
+	case readQuerySystemdStatus, readQuerySystemdUnits, readQuerySystemdTimers, readQueryJournal:
+		return nil
+	}
+	return invalidReadQuery("scope is only supported by systemd_status, systemd_units, systemd_timers, and journal_query")
+}
+
+// systemdScopeFlag maps a validated scope to the literal systemctl and
+// journalctl flag, so caller input never reaches the argument vector.
+func systemdScopeFlag(scope string) string {
+	if scope == "system" {
+		return "--system"
+	}
+	return "--user"
 }
 
 // decodeStrict rejects unknown fields and trailing data so a caller cannot
@@ -345,10 +378,13 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 			return cmd, invalidReadQuery("unit is invalid")
 		}
 		cmd.name = "systemctl"
-		cmd.args = []string{"--user", "show", "--no-pager", "--property=Id,Description,LoadState,ActiveState,SubState,MainPID,ExecMainStatus,ActiveEnterTimestamp", p.Unit}
+		cmd.args = []string{systemdScopeFlag(p.Scope), "show", "--no-pager", "--property=Id,Description,LoadState,ActiveState,SubState,MainPID,ExecMainStatus,ActiveEnterTimestamp", p.Unit}
 	case readQuerySystemdUnits:
 		cmd.name = "systemctl"
-		cmd.args = []string{"--user", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"}
+		cmd.args = []string{systemdScopeFlag(p.Scope), "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"}
+	case readQuerySystemdTimers:
+		cmd.name = "systemctl"
+		cmd.args = []string{systemdScopeFlag(p.Scope), "list-timers", "--all", "--plain", "--no-legend", "--no-pager"}
 	case readQueryJournal:
 		if p.Unit != "" && !readQueryUnitPattern.MatchString(p.Unit) {
 			return cmd, invalidReadQuery("unit is invalid")
@@ -364,7 +400,7 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 			return cmd, invalidReadQuery("lines must be between 1 and 500")
 		}
 		cmd.name = "journalctl"
-		cmd.args = []string{"--user"}
+		cmd.args = []string{systemdScopeFlag(p.Scope)}
 		if p.Unit != "" {
 			cmd.args = append(cmd.args, "--unit", p.Unit)
 		}
