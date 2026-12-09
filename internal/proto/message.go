@@ -50,6 +50,7 @@ const (
 	MethodTmuxKillSession   = "tmux.kill_session"
 	MethodUpdateCheck       = "update.check"
 	MethodHostOverview      = "host.overview"
+	MethodProcessSnapshot   = "process.snapshot"
 
 	MethodNetworkDNSLookup      = "network.dns_lookup"
 	MethodNetworkTCPProbe       = "network.tcp_probe"
@@ -327,6 +328,44 @@ type HostDisk struct {
 	FSType     string `json:"fs_type,omitempty"`
 	TotalBytes uint64 `json:"total_bytes"`
 	FreeBytes  uint64 `json:"free_bytes"`
+}
+
+// ProcessSnapshotParams selects and bounds a process.snapshot. Empty Sort
+// means "pid" and zero Limit means the default; the Agent validates both.
+type ProcessSnapshotParams struct {
+	Filter string `json:"filter,omitempty"`
+	Sort   string `json:"sort,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+// ProcessSnapshotResult is the result of process.snapshot. MatchedCount is
+// the number of visible processes that passed the filter, before the limit;
+// UnreadableCount counts visible processes whose command line could not be
+// read, before the filter.
+type ProcessSnapshotResult struct {
+	Processes       []ProcessInfo `json:"processes"`
+	MatchedCount    int           `json:"matched_count"`
+	Truncated       bool          `json:"truncated"`
+	UnreadableCount int           `json:"unreadable_count"`
+}
+
+// ProcessInfo is one process. Every field except PID, PPID and Name is
+// omitted when the platform cannot provide it, never zero-filled.
+type ProcessInfo struct {
+	PID  int    `json:"pid"`
+	PPID int    `json:"ppid"`
+	Name string `json:"name"`
+	User string `json:"user,omitempty"`
+	// Command is the command line cut to a fixed length; CommandTruncated
+	// reports the cut.
+	Command          string `json:"command,omitempty"`
+	CommandTruncated bool   `json:"command_truncated,omitempty"`
+	// CPUSeconds is cumulative user plus system time; CPUPercent is that
+	// divided by ElapsedSeconds (a lifetime average, like ps %cpu).
+	CPUSeconds     *float64 `json:"cpu_seconds,omitempty"`
+	CPUPercent     *float64 `json:"cpu_percent,omitempty"`
+	RSSBytes       *uint64  `json:"rss_bytes,omitempty"`
+	ElapsedSeconds *uint64  `json:"elapsed_seconds,omitempty"`
 }
 
 // Hello is the first message an Agent sends after connecting.

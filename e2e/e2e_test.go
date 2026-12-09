@@ -147,7 +147,9 @@ func startTestAgent(t *testing.T, deviceID, deviceSecret, gatewayURL string) {
 	_, dockerErr := exec.LookPath("docker")
 	_, tmuxErr := exec.LookPath("tmux")
 	hasDocker, hasTmux := dockerErr == nil, tmuxErr == nil
-	d.Handle(proto.MethodHostOverview, agent.NewHostHandlers(func() (*bool, *bool) { return &hasDocker, &hasTmux }).Overview)
+	hostHandlers := agent.NewHostHandlers(func() (*bool, *bool) { return &hasDocker, &hasTmux })
+	d.Handle(proto.MethodHostOverview, hostHandlers.Overview)
+	d.Handle(proto.MethodProcessSnapshot, hostHandlers.ProcessSnapshot)
 	networkHandlers := agent.NewNetworkHandlers()
 	d.Handle(proto.MethodNetworkDNSLookup, networkHandlers.DNSLookup)
 	d.Handle(proto.MethodNetworkTCPProbe, networkHandlers.TCPProbe)

@@ -25,6 +25,7 @@ The Gateway exposes focused inspection tools so an Agent can read common state w
 - **GitHub:** `github_repo`, `github_issue`, `github_pull_request` read repository, issue, and pull request metadata from `api.github.com`. Public resources do not require a token; set `GH_TOKEN` or `GITHUB_TOKEN` in the Agent environment to access private repositories or authenticated API limits.
 - **Host processes:** `host_processes` lists every process on a Windows machine, not only the ones the Agent started (`process_list` is unchanged and still lists only those). Each entry has `pid`, `parent_pid`, `name`, `threads`, `working_set_bytes`, `private_bytes`, `cpu_user_ms`, `cpu_kernel_ms` and `started_at`, for all processes including when the Agent runs as a standard user. `path`, `owner` and `command_line` appear only when the Agent could obtain them. A standard-user Agent gets `owner` and `command_line` for its own processes only (`path` is available for most processes); installing with `--account user` gives fuller detail for that user's processes (for example a SteamVR, VRChat or Unity session), and a `LocalSystem` Agent reads more. `command_line` is cut at 2048 bytes (`command_line_truncated`) and can contain secrets passed as arguments. `name` is a case-insensitive substring of the image name and `limit` is 1 to 500 (default 100). Results are ordered by `pid`, `total_matched` counts every match and `truncated` reports a cut result. There is no paging, so narrow `name` instead. It returns an unsupported error on a Linux Agent, and `invalid_request: unknown method: host.processes` on an Agent that predates the tool.
 - **Host:** `host_overview` returns a device's OS, hostname, uptime, load average, physical memory, local disk space and Docker/tmux availability in one call (see [Host overview](#host-overview)).
+- **Processes:** `process_snapshot` lists the processes running on a device, including ones the Agent did not start, with PID, parent PID, user, CPU, memory, elapsed time and a truncated command line (see [Process snapshot](#process-snapshot)).
 - **Network:** `dns_lookup`, `tcp_probe`, `http_probe` and `listening_ports` answer the usual connectivity questions without a shell (see [Network probes](#network-probes)).
 
 Outputs are bounded, and the Agent accepts only typed selectors and limits for these tools; it does not accept a shell command or executable path. Tools that need a host utility return an unsupported error if that utility is unavailable. Existing `command_exec` and sandboxed `command_read` remain available for other tasks.
@@ -51,6 +52,22 @@ Outputs are bounded, and the Agent accepts only typed selectors and limits for t
 - `docker`, `tmux`: whether the executables are on the Agent's `PATH`, checked on every call (`tmux` is always `false` on Windows).
 
 A field the Agent cannot provide is omitted, not zero-filled, so a missing `load_average` means "unknown" and `uptime_seconds: 0` means a host that has just booted. The tool is read-only, so `batch_call` accepts it as a fan-out. Like the other read-only tools it is not an access-control boundary: the hostname and mount points it returns are also readable through `command_exec`.
+
+### Process snapshot
+
+`process_snapshot` replaces `ps` through `command_exec`. `process_list` shows only the processes the Agent started and tracks; `process_snapshot` shows every process visible to the Agent's user. It is implemented for Linux and Windows Agents; any other Agent returns an unsupported error, and an Agent that predates the tool answers `invalid_request: unknown method: process.snapshot`. It reads the OS directly and never runs `ps` or any other command (`/proc` on Linux; the Toolhelp snapshot, process times, token and `ProcessCommandLineInformation` on Windows, with no elevation) and never signals or otherwise touches a process.
+
+Parameters besides `device_id`:
+
+- `filter`: a case-insensitive substring of the command line (of the process name when it has no command line), at most 256 bytes. It is a plain substring, never a regular expression, and sees the first 32 KiB of the command line.
+- `sort`: `pid` (default, ascending), or `cpu`, `memory`, `elapsed` (each descending). Ties and processes without that value are ordered by PID, with the ones lacking the value last.
+- `limit`: 1 to 1000, default 100. Any other value is an `invalid_request` error.
+
+Each process in `processes` has `pid`, `ppid`, `name`, `user` (on Windows `DOMAIN\name`), `command` (the command line, cut to 512 bytes at a UTF-8 boundary, with `command_truncated: true` when cut), `cpu_seconds` (cumulative user plus system time), `cpu_percent`, `rss_bytes` and `elapsed_seconds`. `cpu_percent` is the lifetime average, `cpu_seconds` divided by `elapsed_seconds` like `ps` `%cpu`, so it can exceed 100 on several cores and is not the current load; take two snapshots and compare `cpu_seconds` for that. A field the Agent cannot provide is omitted, not zero-filled.
+
+The result also has `matched_count` (visible processes that passed the filter, before `limit`), `truncated` (`true` when `limit` cut the list) and `unreadable_count` (visible processes whose command line could not be read, counted before the filter). Only processes visible to the Agent's user are listed (for example a `/proc` mounted with `hidepid` hides other users' processes), so there is no host-wide total. On Windows a process the account cannot open is listed by name only and counted as unreadable, except System Idle Process and System, which have no command line; command lines need Windows 8.1 or later, and a SYSTEM service sees more processes than a standard user. On Linux kernel threads and zombies have no command line and are not counted as unreadable.
+
+The tool is read-only, so `batch_call` accepts it as a fan-out. Command lines can contain secrets passed as arguments, so, like `ps`, it is not an access-control boundary. Nothing is persisted, and the audit log records only the device for this tool, never the filter.
 
 ### Network probes
 
