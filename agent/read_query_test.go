@@ -78,7 +78,7 @@ func TestBuildReadQueryCommand_UsesFixedReadOperations(t *testing.T) {
 			name: "docker inspect selects fixed state fields",
 			in:   ReadQueryParams{Operation: readQueryDockerInspect, Container: "api_1"},
 			bin:  "docker",
-			want: []string{"inspect", "--format", "{{.Id}}\\t{{.Name}}\\t{{.Config.Image}}\\t{{.State.Status}}\\t{{.State.Running}}\\t{{.State.StartedAt}}", "api_1"},
+			want: []string{"inspect", "--format", "{{.Id}}\t{{.Name}}\t{{.Config.Image}}\t{{.State.Status}}\t{{.State.Running}}\t{{.State.StartedAt}}", "api_1"},
 		},
 		{
 			name: "docker logs duration and line limit",
@@ -186,13 +186,13 @@ func TestBuildReadQueryCommand_UsesFixedReadOperations(t *testing.T) {
 			name: "tmux does not start a server",
 			in:   ReadQueryParams{Operation: readQueryTmuxSessions},
 			bin:  "tmux",
-			want: []string{"-N", "list-sessions", "-F", "#{session_id}\\t#{session_name}\\t#{session_windows}\\t#{session_attached}"},
+			want: []string{"-N", "list-sessions", "-F", "#{session_id}\t#{session_name}\t#{session_windows}\t#{session_attached}"},
 		},
 		{
 			name: "tmux pane listing is scoped to a session",
 			in:   ReadQueryParams{Operation: readQueryTmuxPanes, Session: "work"},
 			bin:  "tmux",
-			want: []string{"-N", "list-panes", "-s", "-t", "work", "-F", "#{pane_id}\\t#{window_name}\\t#{pane_current_command}\\t#{pane_current_path}\\t#{pane_dead}"},
+			want: []string{"-N", "list-panes", "-s", "-t", "work", "-F", "#{pane_id}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_dead}"},
 		},
 		{
 			name: "tmux capture uses a pane ID and bounded history",

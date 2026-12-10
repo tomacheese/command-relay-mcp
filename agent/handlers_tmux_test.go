@@ -520,7 +520,7 @@ func TestTmuxReal_DeadPaneIsReportedByPanesAndRejectedBySend(t *testing.T) {
 	}
 
 	query := NewReadQueryHandlers()
-	for session, wantSuffix := range map[string]string{"live": `\t0`, "gone": `\t1`} {
+	for session, wantSuffix := range map[string]string{"live": "\t0", "gone": "\t1"} {
 		got, rpcErr := query.Query(context.Background(), mustMarshal(t, ReadQueryParams{Operation: readQueryTmuxPanes, Session: session}))
 		if rpcErr != nil {
 			t.Fatalf("tmux_panes %s: %+v", session, rpcErr)
@@ -558,7 +558,7 @@ func TestTmuxReal_NewAndKillSession(t *testing.T) {
 	if rpcErr != nil {
 		t.Fatalf("tmux_panes: %+v", rpcErr)
 	}
-	if stdout := panes.(ReadQueryResult).Stdout; !strings.HasPrefix(stdout, work.PaneID+`\t`) {
+	if stdout := panes.(ReadQueryResult).Stdout; !strings.HasPrefix(stdout, work.PaneID+"\t") {
 		t.Fatalf("tmux_panes = %q, want it to list pane %s", stdout, work.PaneID)
 	}
 
