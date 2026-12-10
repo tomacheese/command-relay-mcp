@@ -73,17 +73,18 @@ type HistoryStore struct {
 const historyTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 func OpenHistoryStore(path string) (*HistoryStore, error) {
-	// busy_timeout is passed via the DSN rather than a one-off db.Exec:
-	// modernc.org/sqlite applies _pragma query params to every new
-	// physical connection as it opens, so this stays in effect
-	// regardless of how many connections the pool creates — unlike a
-	// single db.Exec("PRAGMA busy_timeout=...") call, which only
-	// reaches whichever connection happened to run it.
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	// Pragmas go through the DSN because modernc.org/sqlite applies them to
+	// every physical connection as it opens. One pooled connection makes
+	// writers queue in-process: with several, a slow fsync leaves waiters
+	// on the SQLite file lock past busy_timeout and they fail with
+	// SQLITE_BUSY. synchronous=NORMAL keeps that queue fast, at the cost of
+	// the newest rows on power loss (WAL never corrupts).
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
+	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err

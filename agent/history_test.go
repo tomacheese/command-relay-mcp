@@ -214,12 +214,32 @@ func TestHistoryStore_ListOrdersChronologicallyEvenWithZeroNanoseconds(t *testin
 	}
 }
 
-// TestOpenHistoryStore_BusyTimeoutIsSetOnEveryConnection verifies that
-// busy_timeout is applied via each connection's own DSN, not a one-off
-// db.Exec that would only reach whichever connection happened to run
-// it first — checked across several concurrently-opened connections,
-// not just whichever one the pool happens to hand back first.
-func TestOpenHistoryStore_BusyTimeoutIsSetOnEveryConnection(t *testing.T) {
+// TestOpenHistoryStore_UsesSingleConnectionAndNormalSynchronous pins the
+// settings that keep concurrent writers from failing with SQLITE_BUSY
+// when fsync is slow.
+func TestOpenHistoryStore_UsesSingleConnectionAndNormalSynchronous(t *testing.T) {
+	store, err := OpenHistoryStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("OpenHistoryStore: %v", err)
+	}
+	defer store.Close()
+
+	if got := store.db.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("MaxOpenConnections = %d, want 1", got)
+	}
+	var synchronous int
+	if err := store.db.QueryRow("PRAGMA synchronous;").Scan(&synchronous); err != nil {
+		t.Fatalf("query synchronous: %v", err)
+	}
+	if synchronous != 1 {
+		t.Fatalf("synchronous = %d, want 1 (NORMAL)", synchronous)
+	}
+}
+
+// TestOpenHistoryStore_BusyTimeoutComesFromDSN verifies that busy_timeout
+// is applied via the connection's own DSN, which also covers a connection
+// the pool reopens after closing one.
+func TestOpenHistoryStore_BusyTimeoutComesFromDSN(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "history.db")
 	store, err := OpenHistoryStore(dbPath)
 	if err != nil {

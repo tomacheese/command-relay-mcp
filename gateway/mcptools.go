@@ -297,7 +297,9 @@ func registerCommandTools(server *mcp.Server, reg *Registry) {
 		"With async:true it returns immediately with process_id and execution_id (timeout_ms is ignored): " +
 		"poll execution_get with include_output:true, passing back next_stdout_offset/next_stderr_offset, " +
 		"until process.output_complete is true. " +
-		"If the result has history_error instead of execution_id, the process is running but execution_get cannot find it: use process_read with process_id."},
+		"If the result has history_error instead of execution_id, execution_get cannot find the execution: use process_read with process_id " +
+		"(the process is still running when async, and a synchronous call has already run and its output is in the result). " +
+		"If it has both execution_id and history_error, the end of a synchronous call was not recorded and execution_get may show it as unfinished."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in CommandExecToolParams) (*mcp.CallToolResult, agent.CommandExecResult, error) {
 			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodCommandExec, in.toAgentParams(req))
 			if err != nil {
@@ -310,7 +312,9 @@ func registerCommandTools(server *mcp.Server, reg *Registry) {
 			return nil, out, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "command_read", Description: "Run a shell command inside a read-only sandbox. Returns unsupported if the target device's Agent has no working sandbox backend.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+	mcp.AddTool(server, &mcp.Tool{Name: "command_read", Description: "Run a shell command inside a read-only sandbox. Returns unsupported if the target device's Agent has no working sandbox backend. " +
+		"If the result has history_error instead of execution_id, the command already ran and its output is in the result, but execution_get cannot find the execution. " +
+		"If it has both, the end was not recorded and execution_get may show the execution as unfinished.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in CommandReadToolParams) (*mcp.CallToolResult, agent.CommandExecResult, error) {
 			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodCommandRead, in.toAgentParams(req))
 			if err != nil {

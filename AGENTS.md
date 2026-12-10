@@ -42,6 +42,7 @@ Environment variables, read in `gateway/config.go` and `agent/config.go`.
 - Tests sit next to the code as `*_test.go`; cross-component behavior goes in `e2e/`.
 - Comments explain intent or constraints that the code cannot show; do not restate what the code does. Keep comments in sync when behavior changes.
 - Execution history stores metadata only; stdout/stderr are never persisted.
+- The history store (`agent/history.go`) uses a single pooled SQLite connection so concurrent writers queue inside the Agent instead of failing with `SQLITE_BUSY`; keep every query's rows or transaction finished before issuing the next statement, or it deadlocks. It also sets `synchronous=NORMAL`, so a power loss can drop the newest history rows (the database is never corrupted).
 - AppContainer tests are `*_windows_test.go` files that run on `windows-latest` in CI. They must prove network denial with a native program (`curl.exe`) plus controls, because PowerShell in the container is ConstrainedLanguage and a .NET probe would fail for that reason alone.
 
 ## Security-relevant facts (as enforced by the code)
