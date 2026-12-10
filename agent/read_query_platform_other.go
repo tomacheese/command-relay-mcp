@@ -17,3 +17,7 @@ func (h *ReadQueryHandlers) platformQuery(ctx context.Context, p ReadQueryParams
 	}
 	return nil, nil, false
 }
+
+// ServiceEnumerationUnavailableReason is always empty: only a Windows Agent
+// can lack the right to enumerate services.
+func ServiceEnumerationUnavailableReason() string { return "" }

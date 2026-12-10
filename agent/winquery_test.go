@@ -1,9 +1,36 @@
 package agent
 
 import (
+	"errors"
+	"fmt"
+	"syscall"
 	"testing"
 	"time"
+
+	"command-relay-mcp/internal/proto"
 )
+
+func TestSCMQueryError(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		wantCode string
+		wantMsg  string
+	}{
+		{"access denied", syscall.Errno(5), proto.ErrPermissionDenied, "denied"},
+		{"wrapped access denied", fmt.Errorf("open: %w", syscall.Errno(5)), proto.ErrPermissionDenied, "denied"},
+		{"other errno", syscall.Errno(1722), proto.ErrInternal, "other"},
+		{"plain error", errors.New("x"), proto.ErrInternal, "other"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := scmQueryError(tt.err, "denied", "other")
+			if got.Code != tt.wantCode || got.Message != tt.wantMsg {
+				t.Fatalf("scmQueryError = %+v, want code %q message %q", got, tt.wantCode, tt.wantMsg)
+			}
+		})
+	}
+}
 
 func TestFormatServiceShow(t *testing.T) {
 	got := formatServiceShow(serviceInfo{Name: "Spooler", Description: "Print Spooler", State: serviceRunning, PID: 4242, ExitCode: 0})
