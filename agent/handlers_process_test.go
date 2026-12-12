@@ -486,3 +486,18 @@ func TestProcessWrite_UncancelledContextSucceedsAndKeepsStdinOpen(t *testing.T) 
 		}
 	}
 }
+
+func TestProcessList_EmptyReturnsEmptyArray(t *testing.T) {
+	h := newTestProcessHandlers(t)
+	res, rpcErr := h.List(context.Background(), mustMarshal(t, struct{}{}))
+	if rpcErr != nil {
+		t.Fatalf("List: %+v", rpcErr)
+	}
+	got, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if string(got) != `{"processes":[]}` {
+		t.Fatalf("process_list = %s, want {\"processes\":[]}", got)
+	}
+}

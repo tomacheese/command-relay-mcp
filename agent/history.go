@@ -165,7 +165,7 @@ func (s *HistoryStore) List(limit int) ([]Execution, error) {
 	}
 	defer rows.Close()
 
-	var out []Execution
+	out := []Execution{}
 	for rows.Next() {
 		e, err := scanExecution(rows)
 		if err != nil {

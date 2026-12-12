@@ -1078,3 +1078,17 @@ func unmarshalStructured(structured any, out any) error {
 	}
 	return json.Unmarshal(raw, out)
 }
+
+func TestMCPServer_DevicesListEmptyRegistryReturnsEmptyArray(t *testing.T) {
+	res := rawDevicesListResult(t, NewRegistry())
+	devices, ok := res["devices"].([]any)
+	if !ok {
+		t.Fatalf("devices = %#v, want an empty JSON array", res["devices"])
+	}
+	if len(devices) != 0 {
+		t.Fatalf("devices = %#v, want empty", devices)
+	}
+	if got := res["gateway"].(map[string]any)["known_devices"]; got != float64(0) {
+		t.Fatalf("known_devices = %#v, want 0", got)
+	}
+}

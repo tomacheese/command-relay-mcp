@@ -273,7 +273,7 @@ func (h *ProcessHandlers) List(ctx context.Context, raw json.RawMessage) (any, *
 	if h.sandboxMgr != nil {
 		recs = append(recs, h.sandboxMgr.List()...)
 	}
-	var out []ProcessSummary
+	out := make([]ProcessSummary, 0, len(recs))
 	for _, rec := range recs {
 		state := "running"
 		exitCode := rec.ExitCode()
