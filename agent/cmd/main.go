@@ -71,6 +71,16 @@ func redirectLog(cfg agent.Config) func() {
 	return func() { closer.Close() }
 }
 
+// cmdShellWarning returns a startup warning when a Windows Agent is
+// configured with cmd.exe, whose output is not forced to UTF-8 and can be
+// garbled even after chcp 65001. It returns "" otherwise.
+func cmdShellWarning(goos string, shell []string) string {
+	if goos != "windows" || len(shell) == 0 || !backend.IsCmdShell(shell[0]) {
+		return ""
+	}
+	return "agent: DEFAULT_SHELL is cmd.exe, which is not supported: non-ASCII output (for example Japanese) can be garbled even after chcp 65001. Use PowerShell (pwsh or powershell) instead"
+}
+
 // runAgent connects to the Gateway and serves requests until ctx is
 // canceled, then terminates every managed process tree. It returns nil for
 // a stop requested through ctx.
@@ -81,6 +91,10 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 		if required.value == "" {
 			return fmt.Errorf("required env var %s not set", required.key)
 		}
+	}
+
+	if w := cmdShellWarning(runtime.GOOS, cfg.DefaultShell); w != "" {
+		log.Print(w)
 	}
 
 	hist, err := agent.OpenHistoryStore(envOr("HISTORY_DB_PATH", "agent-history.db"))
