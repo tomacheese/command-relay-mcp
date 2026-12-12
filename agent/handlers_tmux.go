@@ -246,6 +246,10 @@ func (h *TmuxHandlers) NewSession(ctx context.Context, raw json.RawMessage) (any
 		return nil, rpcErr
 	}
 	if !exitedOK(result) {
+		// A concurrent creator can win between has-session and new-session; that is the same client conflict as the pre-check.
+		if tmuxStderr(result) == "duplicate session: "+p.Session {
+			return nil, invalidReadQuery(fmt.Sprintf("session %q already exists", p.Session))
+		}
 		return nil, internalTmuxError("new-session", result)
 	}
 	fields := strings.Fields(result.Stdout)

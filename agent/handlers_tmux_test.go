@@ -294,7 +294,9 @@ func TestTmuxNewSession_FailureModes(t *testing.T) {
 		wantCode string
 		wantMsg  string
 	}{
-		{"tmux failure", fakeTmuxResult{exit: 1, stderr: "duplicate session: work\n"}, proto.ErrInternal, "tmux new-session failed: duplicate session: work"},
+		{"tmux failure", fakeTmuxResult{exit: 1, stderr: "server exited unexpectedly\n"}, proto.ErrInternal, "tmux new-session failed: server exited unexpectedly"},
+		{"duplicate of another session name", fakeTmuxResult{exit: 1, stderr: "duplicate session: other\n"}, proto.ErrInternal, "tmux new-session failed: duplicate session: other"},
+		{"lost creation race", fakeTmuxResult{exit: 1, stderr: "duplicate session: work\n"}, proto.ErrInvalidRequest, `session "work" already exists`},
 		{"unexpected output", fakeTmuxResult{stdout: "$4\n"}, proto.ErrInternal, `tmux new-session returned unexpected output "$4"`},
 		{"empty field", fakeTmuxResult{stdout: "$4 \n"}, proto.ErrInternal, `tmux new-session returned unexpected output "$4"`},
 		{"timeout", fakeTmuxResult{timedOut: true}, proto.ErrTimeout, "tmux command timed out"},
