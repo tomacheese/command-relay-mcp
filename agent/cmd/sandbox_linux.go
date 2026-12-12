@@ -36,8 +36,8 @@ func setupSandbox(ctx context.Context, cfg agent.Config) (*agent.Manager, bool, 
 	}
 	sandboxBackend := backend.NewSandboxedBackend(selfPath, cfg.DefaultShell)
 	if !agent.ProbeSandbox(sandboxBackend) {
-		log.Print("agent: sandbox (Landlock) not available on this kernel; command_read will return unsupported")
-		return nil, false, "Landlock sandbox probe failed on this kernel"
+		log.Print("agent: sandbox (Landlock) probe failed or timed out; command_read will return unsupported")
+		return nil, false, "Landlock sandbox probe failed or timed out"
 	}
 	mgr := agent.NewManager(sandboxBackend, cfg.StdoutBufferBytes, cfg.StderrBufferBytes, cfg.FinishedProcessTTL)
 	mgr.StartGC(ctx, time.Minute)
