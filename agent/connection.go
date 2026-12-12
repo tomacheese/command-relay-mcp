@@ -82,7 +82,7 @@ func (c *Connection) Run(ctx context.Context) error {
 func (c *Connection) runOnce(ctx context.Context) error {
 	ws, _, err := websocket.Dial(ctx, c.cfg.GatewayURL, nil)
 	if err != nil {
-		return err
+		return c.cfg.redactGatewayErr(err)
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(proto.MaxRPCMessageBytes)
@@ -103,7 +103,7 @@ func (c *Connection) runOnce(ctx context.Context) error {
 	if err := ws.Write(ctx, websocket.MessageText, helloData); err != nil {
 		return err
 	}
-	log.Printf("agent: connected to gateway %s", c.cfg.GatewayURL)
+	log.Printf("agent: connected to gateway %s", c.cfg.RedactedGatewayURL())
 
 	pingCtx, cancelPing := context.WithCancel(ctx)
 	defer cancelPing()

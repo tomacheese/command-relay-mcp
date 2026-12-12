@@ -167,7 +167,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	caps := buildCapabilities(runtime.GOOS, sandboxSupported, sandboxReason, updater.DisabledReason(), exec.LookPath)
 	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater)
 
-	log.Printf("agent: connecting to %s as device %q", cfg.GatewayURL, cfg.DeviceID)
+	log.Printf("agent: connecting to %s as device %q", cfg.RedactedGatewayURL(), cfg.DeviceID)
 	runErr := conn.Run(ctx)
 
 	// A graceful stop terminates every process tree this Agent started, not
