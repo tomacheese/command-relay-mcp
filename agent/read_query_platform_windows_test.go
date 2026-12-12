@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/windows"
+
 	"command-relay-mcp/internal/proto"
 )
 
@@ -103,5 +105,25 @@ func TestWindowsQuery_TmuxPagingArgumentsAreUnsupported(t *testing.T) {
 				t.Fatalf("error = %+v, want unsupported %q", rpcErr, tc.wantMsg)
 			}
 		})
+	}
+}
+
+func TestWindowsQuery_SCMAccessMasks(t *testing.T) {
+	if scmAccessQuery != windows.SC_MANAGER_CONNECT {
+		t.Fatalf("scmAccessQuery = %#x, want CONNECT only", scmAccessQuery)
+	}
+	if scmAccessEnumerate != windows.SC_MANAGER_CONNECT|windows.SC_MANAGER_ENUMERATE_SERVICE {
+		t.Fatalf("scmAccessEnumerate = %#x, want CONNECT|ENUMERATE_SERVICE", scmAccessEnumerate)
+	}
+}
+
+func TestWindowsQuery_ServiceEnumerationReasonMatchesSCM(t *testing.T) {
+	reason := ServiceEnumerationUnavailableReason()
+	_, rpcErr := queryWindows(t, ReadQueryParams{Operation: readQuerySystemdUnits})
+	switch {
+	case reason == "" && rpcErr != nil:
+		t.Fatalf("no reason reported but systemd_units failed: %+v", rpcErr)
+	case reason != "" && (rpcErr == nil || rpcErr.Code != proto.ErrPermissionDenied || rpcErr.Message != reason):
+		t.Fatalf("reason %q but systemd_units error = %+v", reason, rpcErr)
 	}
 }

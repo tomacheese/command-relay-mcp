@@ -14,6 +14,10 @@ var screenCaptureUnavailableReason = agent.ScreenCaptureUnavailableReason
 // LocalSystem Agent also captures the secure desktop.
 var screenCaptureLocalSystem = agent.ScreenCaptureIsLocalSystem
 
+// serviceEnumerationUnavailableReason is a variable so tests can simulate a
+// Windows account that may not enumerate services on any host.
+var serviceEnumerationUnavailableReason = agent.ServiceEnumerationUnavailableReason
+
 const screenCaptureUserAccountLimit = "normal desktop only: the secure desktop (lock screen, logon screen, UAC) is not captured when the Agent runs as a user account"
 
 // detectDockerTmux looks docker and tmux up on PATH because the read-only
@@ -77,7 +81,12 @@ func buildToolSupport(goos string, sandboxSupported bool, sandboxReason, updateD
 	if windows {
 		set(proto.ToolSupport{Reason: "tmux is not available on Windows"}, tmuxNames...)
 		// The Windows Agent answers these from the Service Control Manager and the Event Log; systemd_timers has no Windows counterpart here.
-		set(proto.ToolSupport{Supported: true}, "systemd_status", "systemd_units")
+		set(proto.ToolSupport{Supported: true}, "systemd_status")
+		if reason := serviceEnumerationUnavailableReason(); reason != "" {
+			set(proto.ToolSupport{Reason: reason}, "systemd_units")
+		} else {
+			set(proto.ToolSupport{Supported: true}, "systemd_units")
+		}
 		set(proto.ToolSupport{Reason: "systemd timers are not available on Windows"}, "systemd_timers")
 		set(proto.ToolSupport{Supported: true, Reason: "cursor and order oldest are not supported on Windows"}, "journal_query")
 	} else {

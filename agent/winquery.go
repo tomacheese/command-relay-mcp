@@ -2,11 +2,29 @@ package agent
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
+
+	"command-relay-mcp/internal/proto"
 )
+
+const (
+	scmConnectDeniedMessage   = "the Agent account may not connect to the service control manager (access denied)"
+	scmEnumerateDeniedMessage = "the Agent account may not enumerate services (access denied: SC_MANAGER_ENUMERATE_SERVICE is required); use systemd_status for a single service"
+)
+
+// scmQueryError reports a denied Service Control Manager right as
+// permission_denied, so a limited account sees the cause instead of an
+// internal error.
+func scmQueryError(err error, deniedMessage, otherMessage string) *proto.RPCError {
+	if errors.Is(err, errnoAccessDenied) {
+		return &proto.RPCError{Code: proto.ErrPermissionDenied, Message: deniedMessage}
+	}
+	return internalQueryError(otherMessage)
+}
 
 // Windows service states as reported by the Service Control Manager
 // (SERVICE_STOPPED and friends). They are redefined here so the formatting

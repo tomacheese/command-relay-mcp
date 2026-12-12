@@ -119,7 +119,31 @@ func TestBuildCapabilitiesScreenCapture(t *testing.T) {
 	wantTools(t, unregistered.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "the screen capture helper is not registered: reinstall the service with --account user"})
 }
 
+func TestBuildCapabilitiesSystemdUnitsFollowsServiceEnumeration(t *testing.T) {
+	old := serviceEnumerationUnavailableReason
+	defer func() { serviceEnumerationUnavailableReason = old }()
+
+	serviceEnumerationUnavailableReason = func() string { return "" }
+	enumerable := buildCapabilities("windows", true, "", "", stubLookPath())
+	wantTools(t, enumerable.Tools, []string{"systemd_status", "systemd_units"}, proto.ToolSupport{Supported: true})
+
+	serviceEnumerationUnavailableReason = func() string { return "cannot enumerate services" }
+	denied := buildCapabilities("windows", true, "", "", stubLookPath())
+	wantTools(t, denied.Tools, []string{"systemd_status"}, proto.ToolSupport{Supported: true})
+	wantTools(t, denied.Tools, []string{"systemd_units"}, proto.ToolSupport{Reason: "cannot enumerate services"})
+
+	serviceEnumerationUnavailableReason = func() string {
+		t.Fatal("the enumeration probe must not run for a non-Windows Agent")
+		return ""
+	}
+	linux := buildCapabilities("linux", true, "", "", stubLookPath("systemctl"))
+	wantTools(t, linux.Tools, []string{"systemd_status", "systemd_units"}, proto.ToolSupport{Supported: true})
+}
+
 func TestBuildCapabilitiesToolsWindows(t *testing.T) {
+	old := serviceEnumerationUnavailableReason
+	defer func() { serviceEnumerationUnavailableReason = old }()
+	serviceEnumerationUnavailableReason = func() string { return "" }
 	caps := buildCapabilities("windows", true, "", "", stubLookPath("git", "tmux"))
 	wantTools(t, caps.Tools, tmuxTools, proto.ToolSupport{Reason: "tmux is not available on Windows"})
 	wantTools(t, caps.Tools, []string{"systemd_status", "systemd_units"}, proto.ToolSupport{Supported: true})

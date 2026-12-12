@@ -41,10 +41,15 @@ func (h *ReadQueryHandlers) platformQuery(ctx context.Context, p ReadQueryParams
 	return nil, nil, false
 }
 
-// openSCM connects with the minimum rights a read-only query needs, so the
-// queries work for a non-administrator service account.
-func openSCM() (*mgr.Mgr, error) {
-	handle, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT|windows.SC_MANAGER_ENUMERATE_SERVICE)
+// A standard user may connect to the SCM but not enumerate services, so each
+// query requests only the rights it uses.
+const (
+	scmAccessQuery     = windows.SC_MANAGER_CONNECT
+	scmAccessEnumerate = windows.SC_MANAGER_CONNECT | windows.SC_MANAGER_ENUMERATE_SERVICE
+)
+
+func openSCM(access uint32) (*mgr.Mgr, error) {
+	handle, err := windows.OpenSCManager(nil, nil, access)
 	if err != nil {
 		return nil, err
 	}
@@ -83,9 +88,9 @@ func readServiceInfo(m *mgr.Mgr, name string) (serviceInfo, string, error) {
 }
 
 func queryServiceStatus(name string) (any, *proto.RPCError) {
-	m, err := openSCM()
+	m, err := openSCM(scmAccessQuery)
 	if err != nil {
-		return nil, internalQueryError("service control manager is unavailable")
+		return nil, scmQueryError(err, scmConnectDeniedMessage, "service control manager is unavailable")
 	}
 	defer m.Disconnect()
 	info, _, err := readServiceInfo(m, name)
@@ -93,20 +98,20 @@ func queryServiceStatus(name string) (any, *proto.RPCError) {
 		return okResult(formatServiceNotFound(name)), nil
 	}
 	if err != nil {
-		return nil, internalQueryError("service could not be queried")
+		return nil, scmQueryError(err, "the Agent account may not query service "+name+" (access denied)", "service could not be queried")
 	}
 	return okResult(formatServiceShow(info)), nil
 }
 
 func queryServiceUnits(ctx context.Context) (any, *proto.RPCError) {
-	m, err := openSCM()
+	m, err := openSCM(scmAccessEnumerate)
 	if err != nil {
-		return nil, internalQueryError("service control manager is unavailable")
+		return nil, scmQueryError(err, scmEnumerateDeniedMessage, "service control manager is unavailable")
 	}
 	defer m.Disconnect()
 	names, err := m.ListServices()
 	if err != nil {
-		return nil, internalQueryError("services could not be listed")
+		return nil, scmQueryError(err, scmEnumerateDeniedMessage, "services could not be listed")
 	}
 	var out []byte
 	truncated := false
@@ -206,7 +211,7 @@ func (h *ReadQueryHandlers) queryEventLog(ctx context.Context, p ReadQueryParams
 // when it cannot be read: Service Control Manager events identify a service
 // by display name in their event data.
 func serviceDisplayName(name string) string {
-	m, err := openSCM()
+	m, err := openSCM(scmAccessQuery)
 	if err != nil {
 		return ""
 	}
@@ -216,4 +221,19 @@ func serviceDisplayName(name string) string {
 		return ""
 	}
 	return displayName
+}
+
+// ServiceEnumerationUnavailableReason says why systemd_units cannot work for
+// this account, or returns "" when it can or the cause is not a denied right
+// (a call then reports the real error).
+func ServiceEnumerationUnavailableReason() string {
+	m, err := openSCM(scmAccessEnumerate)
+	if err != nil {
+		if errors.Is(err, errnoAccessDenied) {
+			return scmEnumerateDeniedMessage
+		}
+		return ""
+	}
+	_ = m.Disconnect()
+	return ""
 }
