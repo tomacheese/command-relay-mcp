@@ -346,7 +346,7 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 			return cmd, invalidReadQuery("container must be a container name or ID")
 		}
 		cmd.name = "docker"
-		cmd.args = []string{"inspect", "--format", "{{.Id}}\\t{{.Name}}\\t{{.Config.Image}}\\t{{.State.Status}}\\t{{.State.Running}}\\t{{.State.StartedAt}}", p.Container}
+		cmd.args = []string{"inspect", "--format", "{{.Id}}\t{{.Name}}\t{{.Config.Image}}\t{{.State.Status}}\t{{.State.Running}}\t{{.State.StartedAt}}", p.Container}
 	case readQueryDockerLogs:
 		if !readQueryContainerPattern.MatchString(p.Container) {
 			return cmd, invalidReadQuery("container must be a container name or ID")
@@ -428,13 +428,13 @@ func buildReadQueryCommand(p ReadQueryParams) (readQueryCommand, *proto.RPCError
 		cmd.args = append(cmd.args, "--output=short-iso", "--no-pager", "--quiet", "--show-cursor")
 	case readQueryTmuxSessions:
 		cmd.name = "tmux"
-		cmd.args = []string{"-N", "list-sessions", "-F", "#{session_id}\\t#{session_name}\\t#{session_windows}\\t#{session_attached}"}
+		cmd.args = []string{"-N", "list-sessions", "-F", "#{session_id}\t#{session_name}\t#{session_windows}\t#{session_attached}"}
 	case readQueryTmuxPanes:
 		if !readQuerySessionPattern.MatchString(p.Session) {
 			return cmd, invalidReadQuery("session is invalid")
 		}
 		cmd.name = "tmux"
-		cmd.args = []string{"-N", "list-panes", "-s", "-t", p.Session, "-F", "#{pane_id}\\t#{window_name}\\t#{pane_current_command}\\t#{pane_current_path}\\t#{pane_dead}"}
+		cmd.args = []string{"-N", "list-panes", "-s", "-t", p.Session, "-F", "#{pane_id}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_dead}"}
 	case readQueryTmuxCapture:
 		if !readQueryPanePattern.MatchString(p.PaneID) {
 			return cmd, invalidReadQuery("pane_id must be a tmux pane ID")
