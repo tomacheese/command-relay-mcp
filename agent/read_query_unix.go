@@ -9,10 +9,10 @@ import (
 	"syscall"
 )
 
-// configureReadQueryCommand puts the command in its own process group and
-// kills the whole group on cancellation, so a helper the utility spawned
-// cannot outlive the query timeout.
-func configureReadQueryCommand(cmd *exec.Cmd) {
+// runReadQueryProcess runs cmd in its own process group and kills the whole
+// group on cancellation, so a helper the utility spawned cannot outlive the
+// query timeout.
+func runReadQueryProcess(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -24,4 +24,5 @@ func configureReadQueryCommand(cmd *exec.Cmd) {
 		}
 		return err
 	}
+	return cmd.Run()
 }
