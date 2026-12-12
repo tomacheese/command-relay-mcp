@@ -105,7 +105,12 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 		DisabledReason: blocker,
 	})
 
-	sandboxMgr, sandboxSupported, sandboxReason := setupSandbox(ctx, cfg)
+	sandboxMgr, sandboxSupported, sandboxReason, err := setupSandboxOrStop(ctx, setupSandbox, cfg)
+	if err != nil {
+		log.Print("agent: stop requested during sandbox setup")
+		mgr.TerminateAll(5000)
+		return nil
+	}
 
 	hist.StartGC(ctx, cfg.HistoryRetention, time.Hour, func(processID string) bool {
 		return agent.ProcessExists(mgr, sandboxMgr, processID)

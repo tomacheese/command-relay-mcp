@@ -4,7 +4,9 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"command-relay-mcp/internal/backend"
 )
@@ -69,5 +71,65 @@ func TestProbeSandbox(t *testing.T) {
 		if tc.b.command != probeCommand {
 			t.Errorf("%s: probe command = %q, want %q", tc.name, tc.b.command, probeCommand)
 		}
+	}
+}
+
+// blockingHandle blocks in Wait until Terminate releases it.
+type blockingHandle struct {
+	fixedResultHandle
+	release   chan struct{}
+	terminate atomic.Int32
+}
+
+func (h *blockingHandle) Wait() backend.ExitResult {
+	<-h.release
+	return backend.ExitResult{ExitCode: -1}
+}
+
+func (h *blockingHandle) Terminate(int) error {
+	if h.terminate.Add(1) == 1 {
+		close(h.release)
+	}
+	return nil
+}
+
+type blockingBackend struct {
+	h          *blockingHandle
+	startDelay time.Duration
+}
+
+func (b *blockingBackend) Start(backend.StartOptions) (backend.ProcessHandle, error) {
+	time.Sleep(b.startDelay)
+	return b.h, nil
+}
+
+func TestProbeSandbox_TimeoutTerminatesTheProbeAndReportsUnavailable(t *testing.T) {
+	h := &blockingHandle{release: make(chan struct{})}
+	if probeSandbox(&blockingBackend{h: h}, 50*time.Millisecond) {
+		t.Fatal("probeSandbox = true, want false when the probe never exits")
+	}
+	if got := h.terminate.Load(); got != 1 {
+		t.Fatalf("Terminate calls = %d, want 1", got)
+	}
+}
+
+func TestProbeSandbox_ProbeStartedAfterTheTimeoutIsTerminated(t *testing.T) {
+	h := &blockingHandle{release: make(chan struct{})}
+	if probeSandbox(&blockingBackend{h: h, startDelay: 150 * time.Millisecond}, 50*time.Millisecond) {
+		t.Fatal("probeSandbox = true, want false on timeout")
+	}
+	select {
+	case <-h.release:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a probe process started after the timeout was not terminated")
+	}
+	if got := h.terminate.Load(); got != 1 {
+		t.Fatalf("Terminate calls = %d, want 1", got)
+	}
+}
+
+func TestProbeSandbox_ExitWithinTheTimeoutStillSucceeds(t *testing.T) {
+	if !probeSandbox(&fixedResultBackend{}, time.Second) {
+		t.Fatal("probeSandbox = false, want true for an exit-0 result within the timeout")
 	}
 }
