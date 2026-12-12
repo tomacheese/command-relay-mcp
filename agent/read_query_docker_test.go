@@ -357,3 +357,54 @@ func TestBuildReadQueryCommand_DockerLogsRejectsInvalidCursors(t *testing.T) {
 		})
 	}
 }
+
+func TestReadQueryDockerComposeLS_ExplainsAMissingPlugin(t *testing.T) {
+	const flagError = "unknown flag: --format\n\nUsage:  docker [OPTIONS] COMMAND\n"
+	lsArgs := []string{"compose", "ls", "--format", "json"}
+	versionArgs := []string{"compose", "version"}
+	cases := []struct {
+		name       string
+		ls         ReadQueryResult
+		probe      ReadQueryResult
+		probeErr   *proto.RPCError
+		wantProbe  bool
+		wantStderr string
+	}{
+		{name: "success is not probed", ls: ReadQueryResult{Stdout: "[]\n", ExitCode: exitCode(0)}, wantStderr: ""},
+		{name: "timeout is not probed", ls: ReadQueryResult{Stderr: flagError, TimedOut: true}, wantStderr: flagError},
+		{name: "failure with a working plugin is unchanged", ls: ReadQueryResult{Stderr: "daemon down\n", ExitCode: exitCode(1)}, probe: ReadQueryResult{ExitCode: exitCode(0)}, wantProbe: true, wantStderr: "daemon down\n"},
+		{name: "failure without the plugin gets the message", ls: ReadQueryResult{Stderr: flagError, ExitCode: exitCode(125)}, probe: ReadQueryResult{Stderr: flagError, ExitCode: exitCode(125)}, wantProbe: true, wantStderr: composePluginMissingMessage + "\n" + flagError},
+		{name: "probe rpc error leaves the result unchanged", ls: ReadQueryResult{Stderr: flagError, ExitCode: exitCode(125)}, probeErr: &proto.RPCError{Code: proto.ErrTimeout, Message: "read query was canceled"}, wantProbe: true, wantStderr: flagError},
+		{name: "probe timeout leaves the result unchanged", ls: ReadQueryResult{Stderr: flagError, ExitCode: exitCode(125)}, probe: ReadQueryResult{TimedOut: true}, wantProbe: true, wantStderr: flagError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []readQueryCommand
+			h := &ReadQueryHandlers{runCommand: func(_ context.Context, cmd readQueryCommand) (ReadQueryResult, *proto.RPCError) {
+				calls = append(calls, cmd)
+				if reflect.DeepEqual(cmd.args, versionArgs) {
+					return tc.probe, tc.probeErr
+				}
+				return tc.ls, nil
+			}}
+			raw, _ := json.Marshal(ReadQueryParams{Operation: readQueryDockerComposeLS})
+			value, rpcErr := h.Query(context.Background(), raw)
+			if rpcErr != nil {
+				t.Fatalf("Query: %+v", rpcErr)
+			}
+			got := value.(ReadQueryResult)
+			want := tc.ls
+			want.Stderr = tc.wantStderr
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("result = %+v, want %+v", got, want)
+			}
+			wantCalls := []readQueryCommand{{name: "docker", args: lsArgs}}
+			if tc.wantProbe {
+				wantCalls = append(wantCalls, readQueryCommand{name: "docker", args: versionArgs})
+			}
+			if !reflect.DeepEqual(calls, wantCalls) {
+				t.Fatalf("calls = %+v, want %+v", calls, wantCalls)
+			}
+		})
+	}
+}
