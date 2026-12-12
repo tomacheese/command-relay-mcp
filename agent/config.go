@@ -144,15 +144,23 @@ func envIntMinOr(key string, min, fallback int) int {
 	return n
 }
 
+// envBoolOr reads a boolean opt-out toggle. Surrounding whitespace and letter
+// case are ignored; an unset, empty or whitespace-only value returns fallback.
+// An unrecognized value is logged and reported as false, never fallback, so a
+// typo cannot leave a feature enabled that the operator tried to turn off.
 func envBoolOr(key string, fallback bool) bool {
-	if v := os.Getenv(key); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			return b
-		} else {
-			log.Printf("agent: invalid value for %s=%q, using default %t: %v", key, v, fallback, err)
-		}
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
 	}
-	return fallback
+	switch strings.ToLower(v) {
+	case "1", "t", "true", "y", "yes", "on", "enabled":
+		return true
+	case "0", "f", "false", "n", "no", "off", "disabled":
+		return false
+	}
+	log.Printf("agent: invalid value for %s=%q, treating as false", key, v)
+	return false
 }
 
 // envPositiveDurationOr reads a duration and falls back to the default when it
