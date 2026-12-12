@@ -47,13 +47,13 @@ func LoadConfig() Config {
 		DeviceSecret:          os.Getenv("DEVICE_SECRET"),
 		GatewayURL:            os.Getenv("GATEWAY_URL"),
 		DefaultShell:          loadDefaultShell(),
-		StdoutBufferBytes:     envIntOr("STDOUT_BUFFER_BYTES", 4<<20),
-		StderrBufferBytes:     envIntOr("STDERR_BUFFER_BYTES", 4<<20),
-		FinishedProcessTTL:    envDurationOr("FINISHED_PROCESS_TTL", time.Hour),
-		HistoryRetention:      envDurationOr("HISTORY_RETENTION", 30*24*time.Hour),
+		StdoutBufferBytes:     envIntMinOr("STDOUT_BUFFER_BYTES", 0, 4<<20),
+		StderrBufferBytes:     envIntMinOr("STDERR_BUFFER_BYTES", 0, 4<<20),
+		FinishedProcessTTL:    envPositiveDurationOr("FINISHED_PROCESS_TTL", time.Hour),
+		HistoryRetention:      envPositiveDurationOr("HISTORY_RETENTION", 30*24*time.Hour),
 		AgentVersion:          version.Version,
 		AutoUpdateEnabled:     envBoolOr("AUTO_UPDATE_ENABLED", true),
-		AutoUpdateInterval:    envDurationOr("AUTO_UPDATE_INTERVAL", 6*time.Hour),
+		AutoUpdateInterval:    envPositiveDurationOr("AUTO_UPDATE_INTERVAL", 6*time.Hour),
 		LogFilePath:           os.Getenv("LOG_FILE_PATH"),
 		AutoUpdateReleasesURL: os.Getenv("AUTO_UPDATE_RELEASES_URL"),
 		CommandReadRoots:      os.Getenv("COMMAND_READ_ROOTS"),
@@ -125,15 +125,23 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func envIntOr(key string, fallback int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		} else {
-			log.Printf("agent: invalid value for %s=%q, using default %d: %v", key, v, fallback, err)
-		}
+// envIntMinOr reads an int and falls back to the default when it is unparsable
+// or below min: a negative buffer size is meaningless and must not reach the
+// output buffers.
+func envIntMinOr(key string, min, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
 	}
-	return fallback
+	n, err := strconv.Atoi(v)
+	if err == nil && n < min {
+		err = fmt.Errorf("must be >= %d", min)
+	}
+	if err != nil {
+		log.Printf("agent: invalid value for %s=%q, using default %d: %v", key, v, fallback, err)
+		return fallback
+	}
+	return n
 }
 
 func envBoolOr(key string, fallback bool) bool {
@@ -147,13 +155,22 @@ func envBoolOr(key string, fallback bool) bool {
 	return fallback
 }
 
-func envDurationOr(key string, fallback time.Duration) time.Duration {
-	if v := os.Getenv(key); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			return d
-		} else {
-			log.Printf("agent: invalid value for %s=%q, using default %s: %v", key, v, fallback, err)
-		}
+// envPositiveDurationOr reads a duration and falls back to the default when it
+// is unparsable or not positive: a non-positive retention or TTL would purge
+// history and finished output immediately, and a non-positive update interval
+// is not a usable period.
+func envPositiveDurationOr(key string, fallback time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
 	}
-	return fallback
+	d, err := time.ParseDuration(v)
+	if err == nil && d <= 0 {
+		err = errors.New("must be > 0")
+	}
+	if err != nil {
+		log.Printf("agent: invalid value for %s=%q, using default %s: %v", key, v, fallback, err)
+		return fallback
+	}
+	return d
 }
