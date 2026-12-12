@@ -93,3 +93,24 @@ func TestExecutionHandlers_ListAndGetLogSQLiteFailure(t *testing.T) {
 		t.Fatalf("log output = %q, want it to mention both List and Get failures", logOutput)
 	}
 }
+
+func TestExecutionList_EmptyReturnsEmptyArray(t *testing.T) {
+	hist, err := OpenHistoryStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("OpenHistoryStore: %v", err)
+	}
+	t.Cleanup(func() { hist.Close() })
+	h := NewExecutionHandlers(NewManager(nil, 1024, 1024, time.Hour), nil, hist)
+
+	res, rpcErr := h.List(context.Background(), mustMarshal(t, ExecutionListParams{Limit: 10}))
+	if rpcErr != nil {
+		t.Fatalf("List: %+v", rpcErr)
+	}
+	got, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if string(got) != `{"executions":[]}` {
+		t.Fatalf("execution_list = %s, want {\"executions\":[]}", got)
+	}
+}
