@@ -281,6 +281,10 @@ docker run -p 8080:8080 -p 8081:8081 \
 
 The file holds device metadata only, never `AGENT_SHARED_SECRET` or any device secret. The Gateway refuses to start if the file exists but cannot be parsed, or if its directory is not writable. Because `/mcp` has no authentication, anyone who can reach it can also see offline devices and Agent versions.
 
+#### Graceful shutdown
+
+On SIGINT/SIGTERM the Gateway stops accepting new MCP calls, waits for in-flight calls to finish, and then disconnects the Agents. The wait is bounded by `SHUTDOWN_GRACE_PERIOD` (a Go duration such as `45s`, default `30s`); calls still running when it expires are cut off, and their callers see a transport error. The Gateway may take up to the grace period plus 5 seconds to exit, so make your supervisor's stop timeout longer (`TimeoutStopSec` for systemd, `stop_grace_period` in Compose, `docker stop -t`). An invalid or non-positive value makes the Gateway refuse to start.
+
 #### Audit log
 
 The Gateway writes one audit record per tool call, so a change on a device can be traced to the call that made it. A `batch_call` produces one record per expanded call instead of one for the batch; the batch itself is recorded only when it fails as a whole (for example an empty `calls` list).
