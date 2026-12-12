@@ -16,7 +16,10 @@ import (
 )
 
 func main() {
-	cfg := gateway.LoadGatewayConfig()
+	cfg, err := gateway.LoadGatewayConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
@@ -43,20 +46,12 @@ func main() {
 	agentSrv := &http.Server{Addr: cfg.AgentListenAddress, Handler: gateway.NewWSServer(reg, verify)}
 	mcpSrv := &http.Server{Addr: cfg.MCPListenAddress, Handler: gateway.NewMCPMux(reg, gateway.WithAuditLog(auditLog))}
 
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
-		// http.Server.Shutdown does not know about hijacked WebSocket
-		// connections, so tell every Agent to close explicitly: without
-		// this, an Agent's read would hang instead of erroring and
-		// reconnecting once this Gateway comes back.
-		log.Print("gateway: shutting down, disconnecting agents")
-		reg.CloseAll()
-		if err := agentSrv.Shutdown(context.Background()); err != nil {
-			log.Printf("gateway: agent server shutdown error: %v", err)
-		}
-		if err := mcpSrv.Shutdown(context.Background()); err != nil {
-			log.Printf("gateway: mcp server shutdown error: %v", err)
-		}
+		log.Printf("gateway: shutting down, waiting up to %s for in-flight calls", cfg.ShutdownGracePeriod)
+		gateway.GracefulShutdown(cfg.ShutdownGracePeriod, reg, mcpSrv, agentSrv)
 	}()
 
 	go func() {
@@ -67,7 +62,10 @@ func main() {
 	}()
 
 	log.Printf("gateway: mcp endpoint listening on %s", cfg.MCPListenAddress)
-	if err := mcpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := mcpSrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	// ListenAndServe returns as soon as Shutdown begins; exiting here would
+	// cut off the calls Shutdown is still waiting for.
+	<-shutdownDone
 }
