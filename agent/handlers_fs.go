@@ -61,7 +61,7 @@ func validatePath(path string) (string, *proto.RPCError) {
 // permission_denied.
 func osErrorToRPCError(err error) *proto.RPCError {
 	switch {
-	case os.IsNotExist(err):
+	case isMissingPath(err):
 		return &proto.RPCError{Code: proto.ErrInvalidRequest, Message: err.Error()}
 	case os.IsPermission(err):
 		return &proto.RPCError{Code: proto.ErrPermissionDenied, Message: err.Error()}
