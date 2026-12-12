@@ -578,13 +578,12 @@ func runReadQueryCommand(parent context.Context, query readQueryCommand) (ReadQu
 	if query.dir != "" {
 		cmd.Dir = query.dir
 	}
-	configureReadQueryCommand(cmd)
 	cmd.WaitDelay = time.Second
 	stdout := &limitedOutput{limit: proto.MaxCommandOutputBytes}
 	stderr := &limitedOutput{limit: proto.MaxCommandOutputBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err := runReadQueryProcess(cmd)
 	result := ReadQueryResult{
 		Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(),
 		StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated,
