@@ -154,3 +154,17 @@ func TestRingBuffer_ReadFromRunes_InvalidBytesAreNotHeldBack(t *testing.T) {
 		t.Fatalf("data=%x next=%d, want both bytes", data, next)
 	}
 }
+
+// A negative capacity must not make Write slice out of range.
+func TestRingBuffer_NegativeCapacityDoesNotPanic(t *testing.T) {
+	r := NewRingBuffer(-1)
+	if _, err := r.Write([]byte("hi")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if r.Dropped() != 2 || r.Len() != 2 {
+		t.Fatalf("Dropped/Len = %d/%d, want 2/2", r.Dropped(), r.Len())
+	}
+	if data, _, _ := r.ReadFrom(0, 0); len(data) != 0 {
+		t.Fatalf("ReadFrom data = %q, want empty", data)
+	}
+}

@@ -17,6 +17,10 @@ type RingBuffer struct {
 }
 
 func NewRingBuffer(capBytes int) *RingBuffer {
+	// A negative cap would make Write slice past the end of buf and panic.
+	if capBytes < 0 {
+		capBytes = 0
+	}
 	return &RingBuffer{cap: capBytes}
 }
 
