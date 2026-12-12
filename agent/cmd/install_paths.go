@@ -15,6 +15,21 @@ const (
 	installDirName = "command-relay-agent"
 )
 
+const (
+	systemSID         = "S-1-5-18"
+	systemAccountName = `NT AUTHORITY\SYSTEM`
+)
+
+// invokingUserName returns the account name to compare against --user and to
+// show in errors. os/user resolves the SYSTEM SID to the machine account,
+// which is not a name an operator can pass.
+func invokingUserName(uid, username string) string {
+	if uid == systemSID {
+		return systemAccountName
+	}
+	return username
+}
+
 // installOptions are the parsed flags of the install subcommand.
 type installOptions struct {
 	Account     string
