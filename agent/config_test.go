@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os"
@@ -152,5 +153,50 @@ func TestLoadConfig_DurationsMustBePositive(t *testing.T) {
 				t.Fatalf("%s=%s -> %v, want %v", d.key, d.good, got, d.want)
 			}
 		})
+	}
+}
+
+func TestLoadConfig_AutoUpdateEnabledParsing(t *testing.T) {
+	const invalidLog = "invalid value for AUTO_UPDATE_ENABLED"
+	cases := []struct {
+		value       string
+		want        bool
+		wantInvalid bool
+	}{
+		{"off", false, false}, {"no", false, false}, {"n", false, false}, {"disabled", false, false},
+		{"0", false, false}, {"f", false, false}, {"F", false, false}, {"FALSE", false, false},
+		{"false", false, false}, {"False", false, false}, {" false", false, false}, {"false ", false, false},
+		{"OFF", false, false}, {"No", false, false},
+		{"", true, false}, {"   ", true, false}, {"1", true, false}, {"t", true, false},
+		{"TRUE", true, false}, {"true", true, false}, {"y", true, false}, {"yes", true, false},
+		{"on", true, false}, {"enabled", true, false}, {" On ", true, false},
+		{"maybe", false, true}, {"2", false, true},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%q", tc.value), func(t *testing.T) {
+			t.Setenv("AUTO_UPDATE_ENABLED", tc.value)
+			var buf bytes.Buffer
+			log.SetOutput(&buf)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			if got := LoadConfig().AutoUpdateEnabled; got != tc.want {
+				t.Errorf("AutoUpdateEnabled = %t, want %t", got, tc.want)
+			}
+			wantLines := 0
+			if tc.wantInvalid {
+				wantLines = 1
+			}
+			if got := strings.Count(buf.String(), invalidLog); got != wantLines {
+				t.Errorf("%q log lines = %d, want %d (log: %q)", invalidLog, got, wantLines, buf.String())
+			}
+		})
+	}
+}
+
+func TestLoadConfig_AutoUpdateEnabledUnsetIsEnabled(t *testing.T) {
+	t.Setenv("AUTO_UPDATE_ENABLED", "x")
+	os.Unsetenv("AUTO_UPDATE_ENABLED")
+	if !LoadConfig().AutoUpdateEnabled {
+		t.Error("AutoUpdateEnabled = false, want true when unset")
 	}
 }
