@@ -85,3 +85,23 @@ func TestRawCommandLine(t *testing.T) {
 		t.Fatalf("rawCommandLine = %s, want %s", got, want)
 	}
 }
+
+func TestIsCmdShell(t *testing.T) {
+	cases := map[string]bool{
+		"cmd":                         true,
+		"CMD.EXE":                     true,
+		`C:\Windows\System32\cmd.exe`: true,
+		"C:/Windows/System32/cmd.exe": true,
+		"pwsh":                        false,
+		"powershell":                  false,
+		"/bin/bash":                   false,
+		"cmdx":                        false,
+		"mycmd.exe":                   false,
+		"":                            false,
+	}
+	for shell, want := range cases {
+		if got := IsCmdShell(shell); got != want {
+			t.Errorf("IsCmdShell(%q) = %v, want %v", shell, got, want)
+		}
+	}
+}

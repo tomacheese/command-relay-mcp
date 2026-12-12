@@ -350,7 +350,7 @@ Pick the service account at install time:
 
 Things to know:
 
-- The default shell is PowerShell 7 (`pwsh`) when it is on `PATH`, otherwise Windows PowerShell 5.1, with UTF-8 console output. `DEFAULT_SHELL` overrides it and accepts quotes for paths with spaces, for example `"C:\Program Files\PowerShell\7\pwsh.exe"`.
+- The default shell is PowerShell 7 (`pwsh`) when it is on `PATH`, otherwise Windows PowerShell 5.1, with UTF-8 console output. `DEFAULT_SHELL` overrides it and accepts quotes for paths with spaces, for example `"C:\Program Files\PowerShell\7\pwsh.exe"`. `cmd.exe` is not supported: non-ASCII output such as Japanese can be garbled even after `chcp 65001`, and the Agent logs a warning at startup when `DEFAULT_SHELL` is `cmd`. Use PowerShell.
 - Every process the Agent starts runs in a Job Object that is killed when the Agent exits, so a stopped or crashed Agent leaves no process trees behind. `process_terminate` first sends Ctrl+Break, which only reaches console applications sharing the Agent's console, then kills the whole tree; under the service there is no shared console, so the tree is killed right away.
 - A service runs in session 0, so GUI applications started through the Agent do not appear on the desktop.
 - The service log is written to `LOG_FILE_PATH` (`agent.log` in the data directory, one rotated generation). `LOG_FILE_PATH` also works on Linux; empty means stderr.
