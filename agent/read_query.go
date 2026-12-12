@@ -180,7 +180,26 @@ func (h *ReadQueryHandlers) Query(ctx context.Context, raw json.RawMessage) (any
 	if rpcErr != nil {
 		return result, rpcErr
 	}
+	if p.Operation == readQueryDockerComposeLS {
+		result = h.explainMissingComposePlugin(ctx, result)
+	}
 	return finishPagedResult(p, result), nil
+}
+
+const composePluginMissingMessage = `docker compose plugin is not available: "docker compose version" failed`
+
+// explainMissingComposePlugin exists because Docker without the plugin reports
+// an unrelated "unknown flag" error that never mentions Compose.
+func (h *ReadQueryHandlers) explainMissingComposePlugin(ctx context.Context, result ReadQueryResult) ReadQueryResult {
+	if result.ExitCode == nil || *result.ExitCode == 0 {
+		return result
+	}
+	probe, rpcErr := h.runCommand(ctx, readQueryCommand{name: "docker", args: []string{"compose", "version"}})
+	if rpcErr != nil || probe.TimedOut || probe.ExitCode == nil || *probe.ExitCode == 0 {
+		return result
+	}
+	result.Stderr = composePluginMissingMessage + "\n" + result.Stderr
+	return result
 }
 
 // isForwardPaging reports whether the caller reads oldest first. A cursor
