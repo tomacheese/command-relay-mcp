@@ -60,13 +60,18 @@ type CommandExecResult struct {
 	Async                   bool  `json:"async,omitempty"`
 	OutputRetentionSeconds  int64 `json:"output_retention_seconds,omitempty"`
 	HistoryRetentionSeconds int64 `json:"history_retention_seconds,omitempty"`
-	// HistoryError is set instead of ExecutionID when an async start could
-	// not record its history row: the process is running, but execution_get
-	// cannot resolve it, so the caller must poll process_read by ProcessID.
+	// HistoryError is set instead of ExecutionID when the history row could
+	// not be written at start: execution_get cannot resolve it, so an async
+	// caller must poll process_read by ProcessID, and a synchronous result
+	// already carries the command's output. A synchronous call whose end
+	// could not be recorded keeps ExecutionID and also sets HistoryError:
+	// the row exists but may show as unfinished.
 	HistoryError string `json:"history_error,omitempty"`
 }
 
 const asyncHistoryErrorMessage = "history write failed; execution_id is not available, use process_read with process_id"
+
+const syncHistoryEndErrorMessage = "history write failed; the end of this execution was not recorded, execution_get may show it as unfinished"
 
 const (
 	defaultExecTimeoutMs = 30_000
@@ -153,18 +158,12 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
 	exitCode, timedOut := rec.Wait(waitCtx)
-	if !timedOut {
-		if err := h.hist.RecordEnd(execID, endTime(rec), exitCode); err != nil {
-			log.Printf("agent: history RecordEnd failed for execution %s: %v", execID, err)
-		}
-	} else {
-		h.recordEndEventually(execID, rec)
-	}
+	resultExecID, historyError := h.finishSyncHistory(execID, rec, historyErr, timedOut, exitCode)
 
 	stdout, stdoutTruncated, stdoutDropped := readCapturedOutput(rec.Stdout)
 	stderr, stderrTruncated, stderrDropped := readCapturedOutput(rec.Stderr)
 	return CommandExecResult{
-		ExecutionID: execID, ProcessID: rec.ID, OSPID: rec.OSPID,
+		ExecutionID: resultExecID, HistoryError: historyError, ProcessID: rec.ID, OSPID: rec.OSPID,
 		Stdout: string(stdout), Stderr: string(stderr),
 		ExitCode: exitCode, TimedOut: timedOut,
 		StdoutTruncated:    stdoutTruncated,
@@ -190,6 +189,27 @@ func endTime(rec *ProcessRecord) time.Time {
 func readCapturedOutput(rb *RingBuffer) (data []byte, truncated bool, dropped int64) {
 	data, next, dropped := rb.ReadFrom(0, proto.MaxCommandOutputBytes)
 	return data, dropped > 0 || next < rb.Len(), dropped
+}
+
+// finishSyncHistory completes the history row of a synchronous call and
+// returns the execution_id and history_error to put in its result. A failed
+// start yields no execution_id, since it would not resolve; a failed end
+// keeps it, because the row exists but stays unfinished. A timed-out call
+// has already replied by the time its end is recorded, so that failure can
+// only be logged.
+func (h *CommandHandlers) finishSyncHistory(execID string, rec *ProcessRecord, startErr error, timedOut bool, exitCode *int) (resultExecID, historyError string) {
+	if startErr != nil {
+		return "", asyncHistoryErrorMessage
+	}
+	if timedOut {
+		h.recordEndEventually(execID, rec)
+		return execID, ""
+	}
+	if err := h.hist.RecordEnd(execID, endTime(rec), exitCode); err != nil {
+		log.Printf("agent: history RecordEnd failed for execution %s: %v", execID, err)
+		return execID, syncHistoryEndErrorMessage
+	}
+	return execID, ""
 }
 
 // recordEndEventually completes execID's history row once its process
@@ -236,24 +256,19 @@ func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 	}
 
 	execID := newExecutionID()
-	if err := h.hist.RecordStart(ExecutionStart{
+	historyErr := h.hist.RecordStart(ExecutionStart{
 		ExecutionID: execID, ProcessID: rec.ID, DeviceID: h.deviceID,
 		Mode: "read", Command: p.Command, Cwd: p.Cwd, StartedAt: rec.StartedAt,
 		ClientContextID: p.ClientContextID, ClientSubject: p.ClientSubject,
-	}); err != nil {
-		log.Printf("agent: history RecordStart failed for execution %s: %v", execID, err)
+	})
+	if historyErr != nil {
+		log.Printf("agent: history RecordStart failed for execution %s: %v", execID, historyErr)
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
 	exitCode, timedOut := rec.Wait(waitCtx)
-	if !timedOut {
-		if err := h.hist.RecordEnd(execID, endTime(rec), exitCode); err != nil {
-			log.Printf("agent: history RecordEnd failed for execution %s: %v", execID, err)
-		}
-	} else {
-		h.recordEndEventually(execID, rec)
-	}
+	resultExecID, historyError := h.finishSyncHistory(execID, rec, historyErr, timedOut, exitCode)
 
 	// The sandbox setup itself failing is a distinct condition from the
 	// sandboxed command's own non-zero exit (which is a normal RPC success
@@ -270,7 +285,7 @@ func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 	stdout, stdoutTruncated, stdoutDropped := readCapturedOutput(rec.Stdout)
 	stderr, stderrTruncated, stderrDropped := readCapturedOutput(rec.Stderr)
 	return CommandExecResult{
-		ExecutionID: execID, ProcessID: rec.ID, OSPID: rec.OSPID,
+		ExecutionID: resultExecID, HistoryError: historyError, ProcessID: rec.ID, OSPID: rec.OSPID,
 		Stdout: string(stdout), Stderr: string(stderr),
 		ExitCode: exitCode, TimedOut: timedOut,
 		// A non-zero exit under this sandboxed run means the sandbox
