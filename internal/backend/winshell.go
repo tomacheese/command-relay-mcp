@@ -22,6 +22,13 @@ func isPowerShell(shellPath string) bool {
 	return base == "pwsh" || base == "powershell"
 }
 
+// IsCmdShell reports whether shellPath names cmd.exe, ignoring case,
+// directory and an optional .exe suffix.
+func IsCmdShell(shellPath string) bool {
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(shellPath, `\`, "/")))
+	return strings.TrimSuffix(base, ".exe") == "cmd"
+}
+
 // powerShellArgs returns the arguments that run command in PowerShell with
 // UTF-8 console encoding. -EncodedCommand carries the script as base64
 // UTF-16LE, which avoids every Windows command-line quoting hazard.
