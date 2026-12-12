@@ -130,3 +130,20 @@ func TestServiceEnv_RequiresIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestInvokingUserName(t *testing.T) {
+	cases := []struct {
+		name, uid, username, want string
+	}{
+		{"SYSTEM maps to its usable name", "S-1-5-18", `WORKGROUP\HOST$`, `NT AUTHORITY\SYSTEM`},
+		{"ordinary account is unchanged", "S-1-5-21-1-2-3-1001", `HOST\alice`, `HOST\alice`},
+		{"empty uid is unchanged", "", `HOST\alice`, `HOST\alice`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := invokingUserName(c.uid, c.username); got != c.want {
+				t.Fatalf("invokingUserName(%q, %q) = %q, want %q", c.uid, c.username, got, c.want)
+			}
+		})
+	}
+}

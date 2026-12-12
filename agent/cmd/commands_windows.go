@@ -47,8 +47,8 @@ func runInstall(args []string) error {
 		if err != nil {
 			return fmt.Errorf("look up the current user: %w", err)
 		}
-		if opts.User != "" && !strings.EqualFold(opts.User, current.Username) {
-			return fmt.Errorf("--user must be the invoking user %s, got %s", current.Username, opts.User)
+		if invoking := invokingUserName(current.Uid, current.Username); opts.User != "" && !strings.EqualFold(opts.User, invoking) {
+			return fmt.Errorf("--user must be the invoking user %s, got %s", invoking, opts.User)
 		}
 		account = current.Username
 		if password = os.Getenv(opts.PasswordEnv); password == "" {
