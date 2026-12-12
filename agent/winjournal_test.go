@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/base64"
 	"fmt"
+	"math"
 	"strings"
 	"syscall"
 	"testing"
@@ -232,21 +233,21 @@ func TestShapeJournalPage_FilledPageHasMoreAndPerChannelCursor(t *testing.T) {
 		t.Fatalf("result = %+v, want the two oldest events and has_more", result)
 	}
 	got, rpcErr := decodeJournalCursor(result.NextCursor, channels)
-	want := []journalCursorEntry{{Channel: "System", At: jt(1).UnixNano(), RecordID: 1}, {Channel: "Application", At: jt(2).UnixNano(), RecordID: 1}}
+	want := []journalCursorEntry{{Channel: "System", At: jt(2).UnixNano(), RecordID: 0}, {Channel: "Application", At: jt(2).UnixNano(), RecordID: 1}}
 	if rpcErr != nil || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("cursor = %+v, %+v, want %+v", got, rpcErr, want)
 	}
 }
 
-func TestShapeJournalPage_ChannelWithoutIncludedEventsKeepsIncomingEntry(t *testing.T) {
+func TestShapeJournalPage_ChannelWithoutIncludedEventsIsRaisedToThePageEnd(t *testing.T) {
 	channels := []string{"System", "Application"}
 	incoming := []journalCursorEntry{{Channel: "System", At: jt(1).UnixNano(), RecordID: 1}, {Channel: "Application", At: jt(2).UnixNano(), RecordID: 4}}
 	system := []eventLine{ev("System", 3, 2)}
 	app := []eventLine{ev("Application", 9, 5)}
 	result := shapeJournalPage(journalPageInput{Forward: true, Lines: 1, Channels: channels, Incoming: incoming, Read: [][]eventLine{system, app}, Page: mergeForward(1, system, app)})
 	got, _ := decodeJournalCursor(result.NextCursor, channels)
-	if got[0].RecordID != 2 || got[1] != incoming[1] {
-		t.Fatalf("cursor = %+v, want System advanced to record 2 and Application unchanged", got)
+	if got[0].RecordID != 2 || got[1] != (journalCursorEntry{Channel: "Application", At: jt(3).UnixNano(), RecordID: math.MaxUint64}) {
+		t.Fatalf("cursor = %+v, want System at record 2 and Application raised to the end of the page", got)
 	}
 }
 
@@ -306,5 +307,87 @@ func TestMapEventLogError(t *testing.T) {
 		if got.Code != tc.code || got.Message != tc.message {
 			t.Errorf("%s: got %+v, want %s %q", tc.name, got, tc.code, tc.message)
 		}
+	}
+}
+
+func eventOrderKey(e eventLine) string {
+	return fmt.Sprintf("%020d/%s/%020d", e.At.UnixNano(), e.Channel, e.RecordID)
+}
+
+// A channel whose record order differs from its time order must not make a
+// later page start before the end of the previous one.
+func TestShapeJournalPage_ForwardPagesNeverGoBackwardsAcrossChannels(t *testing.T) {
+	channels := []string{"System", "Application"}
+	all := map[string][]eventLine{
+		"System":      {ev("System", 1, 1), ev("System", 9, 2), ev("System", 3, 3)},
+		"Application": {ev("Application", 5, 1), ev("Application", 6, 2)},
+	}
+	read := fakeChannelReader(all)
+	incoming := journalStartEntries(channels, jt(0))
+	var last string
+	for page := 0; page < 20; page++ {
+		chunks := make([][]eventLine, len(channels))
+		for i, ch := range channels {
+			chunks[i] = read(ch, incoming[i], 2)
+		}
+		merged := mergeForward(2, chunks...)
+		for _, e := range merged {
+			if key := eventOrderKey(e); key < last {
+				t.Fatalf("page %d returned %s after %s", page, key, last)
+			}
+			last = eventOrderKey(e)
+		}
+		result := shapeJournalPage(journalPageInput{Forward: true, Lines: 2, Channels: channels, Incoming: incoming, Read: chunks, Page: merged})
+		if !result.HasMore {
+			return
+		}
+		var rpcErr *proto.RPCError
+		if incoming, rpcErr = decodeJournalCursor(result.NextCursor, channels); rpcErr != nil {
+			t.Fatalf("returned cursor was rejected: %+v", rpcErr)
+		}
+	}
+	t.Fatal("paging did not finish")
+}
+
+func TestShapeJournalPage_CursorIsFlooredAtTheLastEventOfThePage(t *testing.T) {
+	channels := []string{"A", "B", "C"}
+	last := ev("B", 5, 7)
+	page := []eventLine{ev("A", 4, 1), last}
+	incoming := []journalCursorEntry{
+		{Channel: "A", At: jt(4).UnixNano(), RecordID: 1},
+		{Channel: "B", At: jt(2).UnixNano(), RecordID: 1},
+		{Channel: "C", At: jt(9).UnixNano(), RecordID: 3},
+	}
+	result := shapeJournalPage(journalPageInput{Forward: true, Lines: 2, Channels: channels, Incoming: incoming, Read: [][]eventLine{page[:1], page[1:], nil}, Page: page})
+	got, rpcErr := decodeJournalCursor(result.NextCursor, channels)
+	want := []journalCursorEntry{
+		{Channel: "A", At: jt(5).UnixNano(), RecordID: math.MaxUint64},
+		{Channel: "B", At: jt(5).UnixNano(), RecordID: 7},
+		{Channel: "C", At: jt(9).UnixNano(), RecordID: 3},
+	}
+	if rpcErr != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("cursor = %+v, %+v, want %+v", got, rpcErr, want)
+	}
+}
+
+func TestShapeJournalPage_FloorAfterLastChannelAllowsLaterRecordsAtTheSameInstant(t *testing.T) {
+	channels := []string{"A", "B"}
+	page := []eventLine{ev("A", 5, 7)}
+	result := shapeJournalPage(journalPageInput{Forward: true, Lines: 1, Channels: channels, Incoming: journalStartEntries(channels, jt(0)), Read: [][]eventLine{page, nil}, Page: page})
+	got, rpcErr := decodeJournalCursor(result.NextCursor, channels)
+	want := journalCursorEntry{Channel: "B", At: jt(5).UnixNano(), RecordID: 0}
+	if rpcErr != nil || got[1] != want {
+		t.Fatalf("cursor = %+v, %+v, want channel B at %+v", got, rpcErr, want)
+	}
+}
+
+func TestShapeJournalPage_ShortPageKeepsTheChannelEntries(t *testing.T) {
+	channels := []string{"System", "Application"}
+	page := []eventLine{ev("System", 5, 7)}
+	incoming := journalStartEntries(channels, jt(0))
+	result := shapeJournalPage(journalPageInput{Forward: true, Lines: 3, Channels: channels, Incoming: incoming, Read: [][]eventLine{page, nil}, Page: page})
+	got, rpcErr := decodeJournalCursor(result.NextCursor, channels)
+	if rpcErr != nil || got[1] != incoming[1] {
+		t.Fatalf("cursor = %+v, %+v, want Application unchanged on a page that is not full", got, rpcErr)
 	}
 }

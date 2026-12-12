@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"sort"
 	"strings"
 	"syscall"
@@ -227,9 +228,30 @@ func shapeJournalPage(in journalPageInput) ReadQueryResult {
 			entries[i] = journalCursorEntry{Channel: channel, At: newest.At.UnixNano(), RecordID: newest.RecordID}
 		}
 	}
+	if in.Forward && len(in.Page) >= in.Lines {
+		raiseToPageEnd(entries, in.Page[len(in.Page)-1])
+	}
 	result.NextCursor = encodeJournalCursor(entries)
 	result.HasMore = in.Forward && len(in.Page) >= in.Lines
 	return result
+}
+
+// raiseToPageEnd moves every channel's entry to at least the end of a full
+// page, in mergeForward order. Channels are read in record order, which need
+// not be time order, so a later read could otherwise start before the page end.
+func raiseToPageEnd(entries []journalCursorEntry, last eventLine) {
+	for i, e := range entries {
+		floor := journalCursorEntry{Channel: e.Channel, At: last.At.UnixNano()}
+		switch {
+		case e.Channel < last.Channel:
+			floor.RecordID = math.MaxUint64
+		case e.Channel == last.Channel:
+			floor.RecordID = last.RecordID
+		}
+		if floor.At > e.At || (floor.At == e.At && floor.RecordID > e.RecordID) {
+			entries[i] = floor
+		}
+	}
 }
 
 // mapEventLogError turns a failed Event Log call on channel into the error
