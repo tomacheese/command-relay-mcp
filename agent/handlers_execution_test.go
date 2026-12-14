@@ -20,7 +20,7 @@ func TestExecutionHandlers_ListAndGet(t *testing.T) {
 	t.Cleanup(func() { hist.Close() })
 
 	start := ExecutionStart{ExecutionID: "exec-1", ProcessID: "proc-1", DeviceID: "pine", Mode: "write", Command: "echo hi", StartedAt: time.Now().Truncate(time.Second)}
-	if err := hist.RecordStart(start); err != nil {
+	if err := hist.RecordStart(context.Background(), start); err != nil {
 		t.Fatalf("RecordStart: %v", err)
 	}
 	exitCode := 0

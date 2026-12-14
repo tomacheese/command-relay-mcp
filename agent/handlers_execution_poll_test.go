@@ -39,7 +39,7 @@ func (f *pollFixture) start(t *testing.T, command string) (execID string, rec *P
 		t.Fatalf("Start: %v", err)
 	}
 	execID = newExecutionID()
-	if err := f.hist.RecordStart(ExecutionStart{
+	if err := f.hist.RecordStart(context.Background(), ExecutionStart{
 		ExecutionID: execID, ProcessID: rec.ID, DeviceID: "pine", Mode: "write",
 		Command: command, StartedAt: rec.StartedAt,
 	}); err != nil {
@@ -160,7 +160,7 @@ func TestExecutionGet_ReportsDroppedBytesWhenBufferWrapped(t *testing.T) {
 func TestExecutionGet_UnavailableWhenRuntimeRecordIsGone(t *testing.T) {
 	f := newPollFixture(t, 1024)
 	for name, processID := range map[string]string{"unknown process": "no-such-process", "empty process id": ""} {
-		if err := f.hist.RecordStart(ExecutionStart{
+		if err := f.hist.RecordStart(context.Background(), ExecutionStart{
 			ExecutionID: "exec-" + name, ProcessID: processID, DeviceID: "pine", Mode: "write",
 			Command: "true", StartedAt: time.Now(),
 		}); err != nil {

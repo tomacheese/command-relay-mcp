@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -26,7 +28,7 @@ func TestHistoryStore_RecordAndRetrieve(t *testing.T) {
 		Cwd:         "/tmp",
 		StartedAt:   time.Now().Truncate(time.Second),
 	}
-	if err := store.RecordStart(start); err != nil {
+	if err := store.RecordStart(context.Background(), start); err != nil {
 		t.Fatalf("RecordStart: %v", err)
 	}
 
@@ -73,7 +75,7 @@ func TestHistoryStore_UnobservedExitCodeStaysNull(t *testing.T) {
 	defer store.Close()
 
 	start := ExecutionStart{ExecutionID: "exec-2", DeviceID: "pine", Mode: "write", Command: "sleep 999", StartedAt: time.Now()}
-	if err := store.RecordStart(start); err != nil {
+	if err := store.RecordStart(context.Background(), start); err != nil {
 		t.Fatalf("RecordStart: %v", err)
 	}
 	// Agent crashed before observing exit; exit_code is allowed to remain
@@ -100,10 +102,10 @@ func TestHistoryStore_PurgeOlderThan(t *testing.T) {
 	now := time.Now()
 	old := ExecutionStart{ExecutionID: "old", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: now.Add(-48 * time.Hour)}
 	recent := ExecutionStart{ExecutionID: "recent", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: now}
-	if err := store.RecordStart(old); err != nil {
+	if err := store.RecordStart(context.Background(), old); err != nil {
 		t.Fatalf("RecordStart(old): %v", err)
 	}
-	if err := store.RecordStart(recent); err != nil {
+	if err := store.RecordStart(context.Background(), recent); err != nil {
 		t.Fatalf("RecordStart(recent): %v", err)
 	}
 
@@ -131,7 +133,7 @@ func TestHistoryStore_PurgeOlderThan_UsesCompletionTimeAndKeepsLiveProcesses(t *
 	exit0 := 0
 	start := func(id, processID string, startedAgo time.Duration) {
 		t.Helper()
-		if err := store.RecordStart(ExecutionStart{ExecutionID: id, ProcessID: processID, DeviceID: "pine", Mode: "write", Command: "true", StartedAt: now.Add(-startedAgo)}); err != nil {
+		if err := store.RecordStart(context.Background(), ExecutionStart{ExecutionID: id, ProcessID: processID, DeviceID: "pine", Mode: "write", Command: "true", StartedAt: now.Add(-startedAgo)}); err != nil {
 			t.Fatalf("RecordStart(%s): %v", id, err)
 		}
 	}
@@ -174,7 +176,7 @@ func TestHistoryStore_PurgeOlderThan_NilLiveTreatsNothingAsLive(t *testing.T) {
 	}
 	defer store.Close()
 
-	if err := store.RecordStart(ExecutionStart{ExecutionID: "old", ProcessID: "p", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: time.Now().Add(-72 * time.Hour)}); err != nil {
+	if err := store.RecordStart(context.Background(), ExecutionStart{ExecutionID: "old", ProcessID: "p", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: time.Now().Add(-72 * time.Hour)}); err != nil {
 		t.Fatalf("RecordStart: %v", err)
 	}
 	if err := store.PurgeOlderThan(time.Now().Add(-24*time.Hour), nil); err != nil {
@@ -198,10 +200,10 @@ func TestHistoryStore_ListOrdersChronologicallyEvenWithZeroNanoseconds(t *testin
 	// timestamp that does have one, under a plain string comparison.
 	earlier := ExecutionStart{ExecutionID: "earlier", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)}
 	later := ExecutionStart{ExecutionID: "later", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: time.Date(2024, 1, 1, 0, 0, 0, 500_000_000, time.UTC)}
-	if err := store.RecordStart(earlier); err != nil {
+	if err := store.RecordStart(context.Background(), earlier); err != nil {
 		t.Fatalf("RecordStart(earlier): %v", err)
 	}
-	if err := store.RecordStart(later); err != nil {
+	if err := store.RecordStart(context.Background(), later); err != nil {
 		t.Fatalf("RecordStart(later): %v", err)
 	}
 
@@ -323,7 +325,7 @@ func TestRecordEnd_ConcurrentWritesDoNotLeaveExecutionsUnfinished(t *testing.T) 
 			defer wg.Done()
 			id := fmt.Sprintf("exec-%d", i)
 			start := ExecutionStart{ExecutionID: id, DeviceID: "pine", Mode: "write", Command: "echo hi", StartedAt: time.Now()}
-			if err := store.RecordStart(start); err != nil {
+			if err := store.RecordStart(context.Background(), start); err != nil {
 				errs <- fmt.Errorf("RecordStart(%s): %w", id, err)
 				return
 			}
@@ -350,5 +352,118 @@ func TestRecordEnd_ConcurrentWritesDoNotLeaveExecutionsUnfinished(t *testing.T) 
 		if e.EndedAt == nil || e.ExitCode == nil {
 			t.Fatalf("execution %s left unfinished: ended_at=%v exit_code=%v", e.ExecutionID, e.EndedAt, e.ExitCode)
 		}
+	}
+}
+
+// holdWriteLock takes the database write lock from a second handle until the
+// returned release func runs (or the test ends).
+func holdWriteLock(t *testing.T, path string) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("BEGIN IMMEDIATE: %v", err)
+	}
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			conn.ExecContext(ctx, "ROLLBACK")
+			conn.Close()
+			db.Close()
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func openTestHistory(t *testing.T) (*HistoryStore, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "history.db")
+	store, err := OpenHistoryStore(path)
+	if err != nil {
+		t.Fatalf("OpenHistoryStore: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store, path
+}
+
+func testStart(id string) ExecutionStart {
+	return ExecutionStart{ExecutionID: id, DeviceID: "pine", Mode: "write", Command: "true", StartedAt: time.Now()}
+}
+
+func TestRecordStart_ContextBoundsBusyWait(t *testing.T) {
+	store, path := openTestHistory(t)
+	holdWriteLock(t, path)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	err := store.RecordStart(ctx, testStart("bounded"))
+	if elapsed := time.Since(begin); elapsed > 1300*time.Millisecond {
+		t.Fatalf("RecordStart took %v, want under 1.3s", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestRecordStart_RetriesBusy(t *testing.T) {
+	store, path := openTestHistory(t)
+	// A short busy_timeout makes the driver give up quickly so the lock
+	// outlasts it and only the retry loop can recover.
+	if _, err := store.db.Exec("PRAGMA busy_timeout=50"); err != nil {
+		t.Fatalf("set busy_timeout: %v", err)
+	}
+	release := holdWriteLock(t, path)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		release()
+	}()
+
+	begin := time.Now()
+	if err := store.RecordStart(context.Background(), testStart("retried")); err != nil {
+		t.Fatalf("RecordStart: %v", err)
+	}
+	if elapsed := time.Since(begin); elapsed < 100*time.Millisecond {
+		t.Fatalf("RecordStart took %v, the lock was not held long enough to exercise the retry", elapsed)
+	}
+	if _, err := store.Get("retried"); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+}
+
+func TestRecordStart_GivesUpAfterRetryCeiling(t *testing.T) {
+	store, path := openTestHistory(t)
+	if _, err := store.db.Exec("PRAGMA busy_timeout=50"); err != nil {
+		t.Fatalf("set busy_timeout: %v", err)
+	}
+	holdWriteLock(t, path)
+
+	err := store.RecordStart(context.Background(), testStart("gave-up"))
+	if err == nil || !isSQLiteBusy(err) {
+		t.Fatalf("err = %v, want a SQLITE_BUSY error", err)
+	}
+}
+
+func TestRecordStart_NonBusyErrorIsNotRetried(t *testing.T) {
+	store, _ := openTestHistory(t)
+	if err := store.RecordStart(context.Background(), testStart("dup")); err != nil {
+		t.Fatalf("first RecordStart: %v", err)
+	}
+
+	begin := time.Now()
+	err := store.RecordStart(context.Background(), testStart("dup"))
+	if err == nil || isSQLiteBusy(err) {
+		t.Fatalf("err = %v, want a non-busy constraint error", err)
+	}
+	if elapsed := time.Since(begin); elapsed >= busyRetryDelay {
+		t.Fatalf("RecordStart took %v, a non-busy error must not wait for a retry", elapsed)
 	}
 }
