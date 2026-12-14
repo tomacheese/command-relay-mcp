@@ -21,7 +21,8 @@ const (
 
 // swapBinaries replaces target with staged while the service is stopped and
 // starts the service again. If the new binary does not reach RUNNING, the
-// previous binary is put back and started instead. Until the service has
+// previous binary is put back and started instead (not started when the
+// failed version's service could not be stopped). Until the service has
 // been stopped nothing is changed, so a failed stop leaves the running Agent
 // untouched.
 //
@@ -56,18 +57,24 @@ func swapBinaries(service serviceController, target, staged string, onRollback f
 	}
 
 	// Roll back: the new binary may be running or crash-looping, so stop it
-	// first. A stop failure is reported but does not prevent the attempt.
+	// first. A stop failure does not prevent restoring the previous binary,
+	// but the service is then not started: it is still running (or starting)
+	// and a start could only fail with "already running".
 	stopErr := service.Stop(stopTimeout)
 	renameErr := os.Rename(target, failed)
 	restoreErr := os.Rename(old, target)
-	var restartErr error
+	var restartErr, notRestartedErr error
 	if restoreErr == nil {
 		onRollback()
-		restartErr = service.Start(startTimeout)
+		if stopErr == nil {
+			restartErr = service.Start(startTimeout)
+		} else {
+			notRestartedErr = errors.New("the service was not restarted because it could not be stopped")
+		}
 	}
 	return errors.Join(
 		fmt.Errorf("the new version did not reach RUNNING, rolled back to the previous binary: %w", startErr),
-		stopErr, renameErr, restoreErr, restartErr,
+		stopErr, renameErr, restoreErr, restartErr, notRestartedErr,
 	)
 }
 
