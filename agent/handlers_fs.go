@@ -306,9 +306,6 @@ type FileWriteParams struct {
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 }
 
-// renameFile is a test seam for injecting a rename failure.
-var renameFile = os.Rename
-
 // Write implements file.write. Truncate mode replaces a regular file
 // atomically through a temp file and rename; append mode and non-regular
 // targets are written in place.
