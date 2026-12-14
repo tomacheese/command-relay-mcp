@@ -118,7 +118,7 @@ func TestExecutionGet_OutputIncompleteWhileRunningOrUnavailable(t *testing.T) {
 		t.Fatalf("running = %+v, want running and not complete", running.Process)
 	}
 
-	if err := f.hist.RecordStart(ExecutionStart{ExecutionID: "orphan", ProcessID: "no-such-process", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: time.Now()}); err != nil {
+	if err := f.hist.RecordStart(context.Background(), ExecutionStart{ExecutionID: "orphan", ProcessID: "no-such-process", DeviceID: "pine", Mode: "write", Command: "true", StartedAt: time.Now()}); err != nil {
 		t.Fatalf("RecordStart: %v", err)
 	}
 	gone := f.get(t, ExecutionGetParams{ExecutionID: "orphan", IncludeOutput: true})

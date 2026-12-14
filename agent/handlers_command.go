@@ -131,7 +131,13 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 	}
 
 	execID := newExecutionID()
-	historyErr := h.hist.RecordStart(ExecutionStart{
+	waitCtx := context.Background()
+	if !p.Async {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+		defer cancel()
+	}
+	historyErr := h.hist.RecordStart(waitCtx, ExecutionStart{
 		ExecutionID: execID, ProcessID: rec.ID, DeviceID: h.deviceID,
 		Mode: "write", Command: p.Command, Cwd: p.Cwd, StartedAt: rec.StartedAt,
 		ClientContextID: p.ClientContextID, ClientSubject: p.ClientSubject,
@@ -155,8 +161,6 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 		return res, nil
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
 	exitCode, timedOut := rec.Wait(waitCtx)
 	resultExecID, historyError := h.finishSyncHistory(execID, rec, historyErr, timedOut, exitCode)
 
@@ -256,7 +260,9 @@ func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 	}
 
 	execID := newExecutionID()
-	historyErr := h.hist.RecordStart(ExecutionStart{
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+	historyErr := h.hist.RecordStart(waitCtx, ExecutionStart{
 		ExecutionID: execID, ProcessID: rec.ID, DeviceID: h.deviceID,
 		Mode: "read", Command: p.Command, Cwd: p.Cwd, StartedAt: rec.StartedAt,
 		ClientContextID: p.ClientContextID, ClientSubject: p.ClientSubject,
@@ -265,8 +271,6 @@ func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 		log.Printf("agent: history RecordStart failed for execution %s: %v", execID, historyErr)
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
 	exitCode, timedOut := rec.Wait(waitCtx)
 	resultExecID, historyError := h.finishSyncHistory(execID, rec, historyErr, timedOut, exitCode)
 

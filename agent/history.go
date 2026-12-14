@@ -97,8 +97,10 @@ func (s *HistoryStore) Retention() time.Duration { return s.retention }
 
 func (s *HistoryStore) Close() error { return s.db.Close() }
 
-func (s *HistoryStore) RecordStart(e ExecutionStart) error {
-	_, err := s.db.Exec(
+// RecordStart bounds both the write and its SQLITE_BUSY retries by ctx, so
+// a caller with a timeout budget never waits on the store past it.
+func (s *HistoryStore) RecordStart(ctx context.Context, e ExecutionStart) error {
+	return s.execBusyRetry(ctx,
 		`INSERT INTO executions
 		 (execution_id, process_id, device_id, mode, command, cwd, started_at, client_context_id, client_subject)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -106,16 +108,14 @@ func (s *HistoryStore) RecordStart(e ExecutionStart) error {
 		e.StartedAt.UTC().Format(historyTimeLayout),
 		nullIfEmpty(e.ClientContextID), nullIfEmpty(e.ClientSubject),
 	)
-	return err
 }
 
 const (
-	// recordEndMaxRetries and recordEndRetryDelay bound RecordEnd's
-	// SQLITE_BUSY retry to a small, fixed ceiling on top of the
-	// busy_timeout already applied per db.Exec call, rather than
-	// letting repeated retries compound into an unbounded wait.
-	recordEndMaxRetries = 3
-	recordEndRetryDelay = 100 * time.Millisecond
+	// busyMaxRetries and busyRetryDelay bound the SQLITE_BUSY retry of
+	// RecordStart and RecordEnd to a small, fixed ceiling on top of the
+	// busy_timeout already applied per statement.
+	busyMaxRetries = 3
+	busyRetryDelay = 100 * time.Millisecond
 )
 
 // isSQLiteBusy reports whether err is SQLITE_BUSY or one of its
@@ -123,7 +123,7 @@ const (
 // SQLITE_BUSY_TIMEOUT) — modernc.org/sqlite always enables extended
 // result codes, so a busy condition under WAL mode or a busy_timeout
 // expiry is reported unmasked and must be masked back to its primary
-// code before comparison. This is the only error RecordEnd retries —
+// code before comparison. This is the only error execBusyRetry retries —
 // anything else (constraint violation, I/O error, corruption) is
 // returned to the caller immediately instead of being silently
 // retried away.
@@ -133,17 +133,36 @@ func isSQLiteBusy(err error) bool {
 }
 
 func (s *HistoryStore) RecordEnd(executionID string, endedAt time.Time, exitCode *int) error {
+	return s.execBusyRetry(context.Background(),
+		`UPDATE executions SET ended_at = ?, exit_code = ? WHERE execution_id = ?`,
+		endedAt.UTC().Format(historyTimeLayout), exitCode, executionID,
+	)
+}
+
+// execBusyRetry runs one write and retries only SQLITE_BUSY. Once ctx is
+// done it returns ctx.Err() instead of the driver's error, because the
+// driver can report an aborted busy wait as SQLITE_BUSY itself.
+func (s *HistoryStore) execBusyRetry(ctx context.Context, query string, args ...any) error {
 	var err error
-	for attempt := 0; attempt <= recordEndMaxRetries; attempt++ {
-		_, err = s.db.Exec(
-			`UPDATE executions SET ended_at = ?, exit_code = ? WHERE execution_id = ?`,
-			endedAt.UTC().Format(historyTimeLayout), exitCode, executionID,
-		)
-		if err == nil || !isSQLiteBusy(err) {
+	for attempt := 0; attempt <= busyMaxRetries; attempt++ {
+		_, err = s.db.ExecContext(ctx, query, args...)
+		if err == nil {
+			return nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if !isSQLiteBusy(err) {
 			return err
 		}
-		if attempt < recordEndMaxRetries {
-			time.Sleep(recordEndRetryDelay)
+		if attempt < busyMaxRetries {
+			timer := time.NewTimer(busyRetryDelay)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
 		}
 	}
 	return err

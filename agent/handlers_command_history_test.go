@@ -5,7 +5,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"command-relay-mcp/internal/proto"
 )
@@ -86,6 +88,40 @@ func TestSyncCommand_SuccessfulHistoryLeavesHistoryErrorEmpty(t *testing.T) {
 			res := result.(CommandExecResult)
 			if res.ExecutionID == "" || res.HistoryError != "" {
 				t.Fatalf("execution_id=%q history_error=%q, want non-empty and empty", res.ExecutionID, res.HistoryError)
+			}
+		})
+	}
+}
+
+func TestSyncCommand_RecordStartBoundedByTimeoutBudget(t *testing.T) {
+	const timeoutMs = 300
+	for name, call := range syncCalls {
+		t.Run(name, func(t *testing.T) {
+			h, _ := newTestSyncHandlers(t)
+			path := filepath.Join(t.TempDir(), "history.db")
+			hist, err := OpenHistoryStore(path)
+			if err != nil {
+				t.Fatalf("OpenHistoryStore: %v", err)
+			}
+			t.Cleanup(func() { hist.Close() })
+			h.hist = hist
+			holdWriteLock(t, path)
+			params, _ := json.Marshal(CommandExecParams{Command: "sleep 30", TimeoutMs: timeoutMs})
+
+			begin := time.Now()
+			result, rpcErr := call(h, params)
+			elapsed := time.Since(begin)
+			if rpcErr != nil {
+				t.Fatalf("rpcErr: %+v", rpcErr)
+			}
+			res := result.(CommandExecResult)
+			t.Cleanup(func() { h.mgr.Terminate(res.ProcessID, 100) })
+
+			if elapsed > timeoutMs*time.Millisecond+time.Second {
+				t.Fatalf("call took %v, want within timeout_ms + 1s", elapsed)
+			}
+			if res.ExecutionID != "" || res.HistoryError != asyncHistoryErrorMessage || !res.TimedOut {
+				t.Fatalf("execution_id=%q history_error=%q timed_out=%v, want empty, %q, true", res.ExecutionID, res.HistoryError, res.TimedOut, asyncHistoryErrorMessage)
 			}
 		})
 	}

@@ -138,7 +138,7 @@ func (h *ProcessHandlers) Start(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, &proto.RPCError{Code: proto.ErrInternal, Message: err.Error()}
 	}
 	execID := newExecutionID()
-	if err := h.hist.RecordStart(ExecutionStart{
+	if err := h.hist.RecordStart(context.Background(), ExecutionStart{
 		ExecutionID: execID, ProcessID: rec.ID, DeviceID: h.deviceID,
 		Mode: "process", Command: p.Command, Cwd: p.Cwd, StartedAt: rec.StartedAt,
 		ClientContextID: p.ClientContextID, ClientSubject: p.ClientSubject,
