@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -170,6 +172,56 @@ func TestAuditLog_WriteErrorIsLoggedNotReturned(t *testing.T) {
 	a.Record(AuditRecord{Tool: "x"})
 	if !strings.HasPrefix(buf.String(), "gateway: audit: write failed: ") {
 		t.Fatalf("log output %q, want a write failed line", buf.String())
+	}
+}
+
+// shortWriter accepts at most limit bytes of a write and then fails, like a
+// write that hits ENOSPC partway through a line.
+type shortWriter struct {
+	bytes.Buffer
+	limit int
+}
+
+func (w *shortWriter) Close() error { return nil }
+
+func (w *shortWriter) Write(p []byte) (int, error) {
+	if w.limit < 0 {
+		return w.Buffer.Write(p)
+	}
+	n := min(w.limit, len(p))
+	w.Buffer.Write(p[:n])
+	w.limit = -1
+	return n, errors.New("no space left on device")
+}
+
+func TestAuditLog_RecordAfterPartialWriteStartsOnFreshLine(t *testing.T) {
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	w := &shortWriter{limit: 10}
+	a := &AuditLog{file: w}
+	a.Record(AuditRecord{Time: "t", Client: "c", Tool: "first", Outcome: "success"})
+	a.Record(AuditRecord{Time: "t", Client: "c", Tool: "second", Outcome: "success"})
+	a.Record(AuditRecord{Time: "t", Client: "c", Tool: "third", Outcome: "success"})
+	want := `{"time":"t` + "\n" +
+		`{"time":"t","client":"c","tool":"second","duration_ms":0,"outcome":"success"}` + "\n" +
+		`{"time":"t","client":"c","tool":"third","duration_ms":0,"outcome":"success"}` + "\n"
+	if w.String() != want {
+		t.Fatalf("file content:\n%q\nwant:\n%q", w.String(), want)
+	}
+}
+
+func TestAuditLog_RecordAfterZeroByteFailureAddsNoBlankLine(t *testing.T) {
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	w := &shortWriter{limit: 0}
+	a := &AuditLog{file: w}
+	a.Record(AuditRecord{Time: "t", Client: "c", Tool: "first", Outcome: "success"})
+	a.Record(AuditRecord{Time: "t", Client: "c", Tool: "second", Outcome: "success"})
+	want := `{"time":"t","client":"c","tool":"second","duration_ms":0,"outcome":"success"}` + "\n"
+	if w.String() != want {
+		t.Fatalf("file content %q, want %q", w.String(), want)
 	}
 }
 

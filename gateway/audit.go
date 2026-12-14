@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -167,7 +168,10 @@ func auditClientName(ci *mcp.Implementation, header http.Header) string {
 // standard log otherwise.
 type AuditLog struct {
 	mu   sync.Mutex
-	file *os.File
+	file io.WriteCloser
+	// partial is set when a write failed after some bytes reached the file, so the
+	// next record must start on a fresh line instead of continuing the broken one.
+	partial bool
 }
 
 // NewAuditLog opens the audit destination. An empty path selects the
@@ -197,9 +201,17 @@ func (a *AuditLog) Record(r AuditRecord) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, err := a.file.Write(append(line, '\n')); err != nil {
-		log.Printf("gateway: audit: write failed: %v", err)
+	line = append(line, '\n')
+	if a.partial {
+		line = append([]byte{'\n'}, line...)
 	}
+	n, err := a.file.Write(line)
+	if err != nil {
+		log.Printf("gateway: audit: write failed: %v", err)
+		a.partial = a.partial || n > 0
+		return
+	}
+	a.partial = false
 }
 
 func (a *AuditLog) Close() error {
