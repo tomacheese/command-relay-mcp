@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+	"unsafe"
 )
 
 func queryScheduledTasksForTest(t *testing.T, params string) (ReadQueryResult, renderedScheduledTasks) {
@@ -52,5 +54,27 @@ func TestScheduledTasksLimitOnWindows(t *testing.T) {
 	_, rpcErr := NewReadQueryHandlers().Query(context.Background(), json.RawMessage(`{"operation":"scheduled_tasks","limit":1001}`))
 	if rpcErr == nil || rpcErr.Code != "invalid_request" || rpcErr.Message != "limit must be between 1 and 1000" {
 		t.Fatalf("limit 1001 error = %+v", rpcErr)
+	}
+}
+
+func TestDynamicTimeZoneInformationSize(t *testing.T) {
+	if got := unsafe.Sizeof(dynamicTimeZoneInformation{}); got != 432 {
+		t.Fatalf("sizeof(dynamicTimeZoneInformation) = %d, want 432", got)
+	}
+}
+
+func TestNewLocalToUTCAgreesWithLocalZone(t *testing.T) {
+	conv, err := newLocalToUTC()
+	if err != nil {
+		t.Fatalf("newLocalToUTC: %v", err)
+	}
+	wall := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	got, err := conv(wall)
+	if err != nil {
+		t.Fatalf("conv: %v", err)
+	}
+	want := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local).UTC()
+	if !got.Equal(want) {
+		t.Fatalf("conv(%v) = %v, want %v", wall, got, want)
 	}
 }

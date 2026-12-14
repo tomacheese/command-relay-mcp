@@ -7,12 +7,57 @@ import (
 	"math"
 	"runtime"
 	"time"
+	"unsafe"
 
 	"github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
+	"golang.org/x/sys/windows"
 
 	"command-relay-mcp/internal/proto"
 )
+
+var (
+	procGetDynamicTimeZoneInformation     = kernel32.NewProc("GetDynamicTimeZoneInformation")
+	procTzSpecificLocalTimeToSystemTimeEx = kernel32.NewProc("TzSpecificLocalTimeToSystemTimeEx")
+)
+
+// dynamicTimeZoneInformation is DYNAMIC_TIME_ZONE_INFORMATION.
+type dynamicTimeZoneInformation struct {
+	Bias                        int32
+	StandardName                [32]uint16
+	StandardDate                windows.Systemtime
+	StandardBias                int32
+	DaylightName                [32]uint16
+	DaylightDate                windows.Systemtime
+	DaylightBias                int32
+	TimeZoneKeyName             [128]uint16
+	DynamicDaylightTimeDisabled uint8
+}
+
+const timeZoneIDInvalid = 0xFFFFFFFF
+
+// newLocalToUTC snapshots the OS time zone now. Go resolves time.Local once per
+// process, so it cannot follow a zone change made while the Agent runs.
+func newLocalToUTC() (localToUTCFunc, error) {
+	var info dynamicTimeZoneInformation
+	r, _, callErr := procGetDynamicTimeZoneInformation.Call(uintptr(unsafe.Pointer(&info)))
+	if uint32(r) == timeZoneIDInvalid {
+		return nil, fmt.Errorf("GetDynamicTimeZoneInformation: %w", callErr)
+	}
+	return func(wall time.Time) (time.Time, error) {
+		local := windows.Systemtime{
+			Year: uint16(wall.Year()), Month: uint16(wall.Month()), Day: uint16(wall.Day()),
+			Hour: uint16(wall.Hour()), Minute: uint16(wall.Minute()), Second: uint16(wall.Second()),
+		}
+		var utc windows.Systemtime
+		ok, _, callErr := procTzSpecificLocalTimeToSystemTimeEx.Call(
+			uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&local)), uintptr(unsafe.Pointer(&utc)))
+		if ok == 0 {
+			return time.Time{}, fmt.Errorf("TzSpecificLocalTimeToSystemTimeEx: %w", callErr)
+		}
+		return time.Date(int(utc.Year), time.Month(utc.Month), int(utc.Day), int(utc.Hour), int(utc.Minute), int(utc.Second), 0, time.UTC), nil
+	}, nil
+}
 
 const (
 	taskEnumHidden = 1
@@ -55,7 +100,11 @@ func (h *ReadQueryHandlers) queryScheduledTasks(ctx context.Context, p ReadQuery
 			}
 			return nil, internalQueryError("task scheduler is unavailable")
 		}
-		text, err := renderScheduledTasks(res.scan, limit, time.Local)
+		localToUTC, err := newLocalToUTC()
+		if err != nil {
+			return nil, internalQueryError("scheduled tasks could not be rendered")
+		}
+		text, err := renderScheduledTasks(res.scan, limit, localToUTC)
 		if err != nil {
 			return nil, internalQueryError("scheduled tasks could not be rendered")
 		}

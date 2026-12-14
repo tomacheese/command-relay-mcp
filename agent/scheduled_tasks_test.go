@@ -2,6 +2,8 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,20 @@ var oleEpoch = time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
 
 func oleDays(t time.Time) float64 { return t.Sub(oleEpoch).Hours() / 24 }
 
+// inLocation returns a localToUTCFunc that reads the wall fields in loc.
+func inLocation(loc *time.Location) localToUTCFunc {
+	return func(w time.Time) (time.Time, error) {
+		return time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), w.Second(), 0, loc).UTC(), nil
+	}
+}
+
+func failIfCalled(t *testing.T) localToUTCFunc {
+	return func(time.Time) (time.Time, error) {
+		t.Fatal("localToUTC must not be called for a sentinel")
+		return time.Time{}, nil
+	}
+}
+
 func TestOLEDateSentinels(t *testing.T) {
 	if got := oleDays(time.Date(1999, 11, 30, 0, 0, 0, 0, time.UTC)); got != oleNeverRunDate {
 		t.Fatalf("oleNeverRunDate = %v, want %v", oleNeverRunDate, got)
@@ -19,8 +35,8 @@ func TestOLEDateSentinels(t *testing.T) {
 		if !oleDateIsSentinel(v) {
 			t.Fatalf("%v should be a sentinel", v)
 		}
-		if oleDateToRFC3339(v, time.UTC) != nil {
-			t.Fatalf("%v should normalise to nil", v)
+		if got, err := oleDateToRFC3339(v, failIfCalled(t)); got != nil || err != nil {
+			t.Fatalf("%v should normalise to (nil, nil), got %v, %v", v, got, err)
 		}
 	}
 	if oleDateIsSentinel(oleNeverRunDate + 0.5) {
@@ -29,12 +45,55 @@ func TestOLEDateSentinels(t *testing.T) {
 }
 
 func TestOLEDateToRFC3339ConvertsLocalToUTC(t *testing.T) {
-	jst := time.FixedZone("JST", 9*3600)
+	jst := inLocation(time.FixedZone("JST", 9*3600))
 	// 2026-12-01 12:00:00 JST is 03:00:00 UTC.
 	v := oleDays(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
-	got := oleDateToRFC3339(v, jst)
-	if got == nil || *got != "2026-12-01T03:00:00Z" {
-		t.Fatalf("got %v, want 2026-12-01T03:00:00Z", got)
+	got, err := oleDateToRFC3339(v, jst)
+	if err != nil || got == nil || *got != "2026-12-01T03:00:00Z" {
+		t.Fatalf("got %v, %v, want 2026-12-01T03:00:00Z", got, err)
+	}
+}
+
+func TestOLEDateToRFC3339RoundsToWholeSecond(t *testing.T) {
+	jst := inLocation(time.FixedZone("JST", 9*3600))
+	v := oleDays(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	below, above := math.Nextafter(v, math.Inf(-1)), math.Nextafter(v, math.Inf(1))
+	if below == v || above == v {
+		t.Fatal("neighbouring floats must differ from the exact value")
+	}
+	for _, in := range []float64{below, v, above} {
+		got, err := oleDateToRFC3339(in, jst)
+		if err != nil || got == nil || *got != "2026-12-01T03:00:00Z" {
+			t.Fatalf("oleDateToRFC3339(%v) = %v, %v, want 2026-12-01T03:00:00Z", in, got, err)
+		}
+	}
+}
+
+func TestOLEDateToRFC3339AcrossDSTChange(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("tzdata unavailable: %v", err)
+	}
+	conv := inLocation(loc)
+	walls := []time.Time{
+		time.Date(2026, 3, 8, 1, 0, 0, 0, time.UTC), time.Date(2026, 3, 8, 3, 30, 0, 0, time.UTC),
+		time.Date(2026, 11, 1, 0, 30, 0, 0, time.UTC), time.Date(2026, 11, 1, 2, 30, 0, 0, time.UTC),
+	}
+	for _, w := range walls {
+		want := time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), 0, 0, loc).UTC().Format(time.RFC3339)
+		got, err := oleDateToRFC3339(oleDays(w), conv)
+		if err != nil || got == nil || *got != want {
+			t.Errorf("wall %v: got %v, %v, want %s", w, got, err, want)
+		}
+	}
+}
+
+func TestRenderScheduledTasksReturnsConversionError(t *testing.T) {
+	boom := errors.New("zone unavailable")
+	scan := scheduledTaskScan{Tasks: []rawScheduledTask{{Name: "a", Path: ``, LastRun: oleDays(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC))}}}
+	_, err := renderScheduledTasks(scan, 10, func(time.Time) (time.Time, error) { return time.Time{}, boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
 	}
 }
 
@@ -67,7 +126,7 @@ type renderedScheduledTasks struct {
 
 func renderForTest(t *testing.T, scan scheduledTaskScan, limit int) (renderedScheduledTasks, string) {
 	t.Helper()
-	text, err := renderScheduledTasks(scan, limit, time.UTC)
+	text, err := renderScheduledTasks(scan, limit, inLocation(time.UTC))
 	if err != nil {
 		t.Fatalf("renderScheduledTasks: %v", err)
 	}
