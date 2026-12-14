@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"command-relay-mcp/internal/proto"
 )
@@ -579,5 +580,91 @@ func TestTmuxReal_NewAndKillSession(t *testing.T) {
 	}
 	if out, err := exec.Command("tmux", "list-sessions").CombinedOutput(); err == nil {
 		t.Fatalf("sessions remain after killing the last one: %s", out)
+	}
+}
+
+func sendTextCalls(t *testing.T, text string) [][]string {
+	t.Helper()
+	h, fake := newFakeTmuxHandlers(t, fakeTmuxResult{stdout: "%1 0\n"}, fakeTmuxResult{}, fakeTmuxResult{}, fakeTmuxResult{})
+	if _, rpcErr := h.Send(context.Background(), mustMarshal(t, TmuxSendParams{PaneID: "%1", Steps: []TmuxSendStep{{Text: text}}})); rpcErr != nil {
+		t.Fatalf("Send: %+v", rpcErr)
+	}
+	return fake.calls[1:]
+}
+
+func TestTmuxSend_SplitsMaxSizeTextIntoChunks(t *testing.T) {
+	text := strings.Repeat("a", tmuxMaxTextStepBytes)
+	calls := sendTextCalls(t, text)
+	want := [][]string{
+		{"-N", "send-keys", "-l", "-t", "%1", "--", text[:8192]},
+		{"-N", "send-keys", "-l", "-t", "%1", "--", text[8192:]},
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("got %d calls with arg lengths %d/%d, want two 8192-byte chunks", len(calls), len(calls[0][6]), len(calls[len(calls)-1][6]))
+	}
+}
+
+func TestTmuxSend_ChunkBoundaryAt8192Bytes(t *testing.T) {
+	if got := len(sendTextCalls(t, strings.Repeat("a", 8192))); got != 1 {
+		t.Fatalf("8192 bytes: %d calls, want 1", got)
+	}
+	calls := sendTextCalls(t, strings.Repeat("a", 8193))
+	if len(calls) != 2 || len(calls[0][6]) != 8192 || len(calls[1][6]) != 1 {
+		t.Fatalf("8193 bytes: calls = %d, want 2 chunks of 8192 and 1 bytes", len(calls))
+	}
+}
+
+func TestTmuxSend_ChunksSplitOnRuneBoundaries(t *testing.T) {
+	// 8191 ASCII bytes then 3-byte runes: the first rune straddles the 8192 limit.
+	text := strings.Repeat("a", 8191) + strings.Repeat("あ", 2000)
+	calls := sendTextCalls(t, text)
+	var joined strings.Builder
+	for _, c := range calls {
+		chunk := c[6]
+		if !utf8.ValidString(chunk) || len(chunk) > tmuxTextChunkBytes {
+			t.Fatalf("chunk of %d bytes, valid=%v", len(chunk), utf8.ValidString(chunk))
+		}
+		joined.WriteString(chunk)
+	}
+	if joined.String() != text {
+		t.Fatal("concatenated chunks differ from the original text")
+	}
+	if len(calls[0][6]) != 8191 {
+		t.Fatalf("first chunk = %d bytes, want 8191 (cut back before the straddling rune)", len(calls[0][6]))
+	}
+}
+
+func TestSplitTmuxText_InvalidUTF8CutsAtByteLimit(t *testing.T) {
+	text := strings.Repeat("\x80", tmuxTextChunkBytes+1)
+	got := splitTmuxText(text)
+	if len(got) != 2 || len(got[0]) != tmuxTextChunkBytes || len(got[1]) != 1 {
+		t.Fatalf("chunk sizes = %d chunks, want 8192 and 1 bytes", len(got))
+	}
+}
+
+func TestTmuxSend_EscapesSemicolonEndingAnyChunk(t *testing.T) {
+	text := strings.Repeat("a", 8191) + ";" + strings.Repeat("b", 10) + ";"
+	calls := sendTextCalls(t, text)
+	if len(calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(calls))
+	}
+	if want := strings.Repeat("a", 8191) + `\;`; calls[0][6] != want {
+		t.Fatalf("first chunk tail = %q, want escaped semicolon", calls[0][6][8185:])
+	}
+	if want := strings.Repeat("b", 10) + `\;`; calls[1][6] != want {
+		t.Fatalf("second chunk = %q, want %q", calls[1][6], want)
+	}
+}
+
+func TestTmuxSend_FailingSecondChunkStopsTheStep(t *testing.T) {
+	h, fake := newFakeTmuxHandlers(t, fakeTmuxResult{stdout: "%1 0\n"}, fakeTmuxResult{}, fakeTmuxResult{exit: 1, stderr: "command too long\n"}, fakeTmuxResult{})
+	steps := []TmuxSendStep{{Text: strings.Repeat("a", tmuxMaxTextStepBytes)}}
+	_, rpcErr := h.Send(context.Background(), mustMarshal(t, TmuxSendParams{PaneID: "%1", Steps: steps}))
+	want := "tmux send-keys failed at step 1 (0 of 1 steps sent): command too long"
+	if rpcErr == nil || rpcErr.Code != proto.ErrInternal || rpcErr.Message != want {
+		t.Fatalf("error = %+v, want %s %q", rpcErr, proto.ErrInternal, want)
+	}
+	if len(fake.calls) != 3 {
+		t.Fatalf("tmux calls = %d, want 3 (list, chunk 1, failing chunk 2)", len(fake.calls))
 	}
 }
