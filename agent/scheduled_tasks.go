@@ -66,16 +66,27 @@ func oleDateIsSentinel(v float64) bool {
 	return v == 0 || v == oleNeverRunDate
 }
 
-// oleDateToRFC3339 converts an OLE date in loc to an RFC3339 UTC string, or nil
-// for a sentinel.
-func oleDateToRFC3339(v float64, loc *time.Location) *string {
+// localToUTCFunc maps a wall-clock time, given as a time whose calendar fields
+// are the local fields and whose location is UTC, to the real UTC instant.
+type localToUTCFunc func(wall time.Time) (time.Time, error)
+
+// oleDateToRFC3339 converts an OLE date in local wall-clock time to an RFC3339
+// UTC string, or nil for a sentinel. The fraction is rounded to whole seconds
+// because a float64 day count cannot hold a whole second exactly and formatting
+// would otherwise truncate it to the previous second.
+func oleDateToRFC3339(v float64, localToUTC localToUTCFunc) (*string, error) {
 	if oleDateIsSentinel(v) {
-		return nil
+		return nil, nil
 	}
 	days, frac := math.Modf(v)
-	wall := time.Date(1899, 12, 30+int(days), 0, 0, 0, 0, loc).Add(time.Duration(math.Round(frac * float64(24*time.Hour))))
-	text := wall.UTC().Format(time.RFC3339)
-	return &text
+	secs := int(math.Round(frac * 86400))
+	wall := time.Date(1899, 12, 30+int(days), 0, 0, secs, 0, time.UTC)
+	utc, err := localToUTC(wall)
+	if err != nil {
+		return nil, err
+	}
+	text := utc.UTC().Format(time.RFC3339)
+	return &text, nil
 }
 
 func taskStateName(state int) string {
@@ -100,7 +111,7 @@ func scheduledTasksLimit(limit int) (int, *proto.RPCError) {
 	return n, nil
 }
 
-func renderScheduledTasks(scan scheduledTaskScan, limit int, loc *time.Location) (string, error) {
+func renderScheduledTasks(scan scheduledTaskScan, limit int, localToUTC localToUTCFunc) (string, error) {
 	tasks := append([]rawScheduledTask(nil), scan.Tasks...)
 	sort.SliceStable(tasks, func(i, j int) bool {
 		a, b := strings.ToLower(tasks[i].Path), strings.ToLower(tasks[j].Path)
@@ -122,9 +133,17 @@ func renderScheduledTasks(scan scheduledTaskScan, limit int, loc *time.Location)
 		Note:              scheduledTasksNote,
 	}
 	for _, t := range tasks {
+		lastRun, err := oleDateToRFC3339(t.LastRun, localToUTC)
+		if err != nil {
+			return "", err
+		}
+		nextRun, err := oleDateToRFC3339(t.NextRun, localToUTC)
+		if err != nil {
+			return "", err
+		}
 		out.Tasks = append(out.Tasks, scheduledTaskJSON{
 			Name: t.Name, Path: t.Path, State: taskStateName(t.State), Enabled: t.Enabled,
-			LastRunTime: oleDateToRFC3339(t.LastRun, loc), NextRunTime: oleDateToRFC3339(t.NextRun, loc),
+			LastRunTime: lastRun, NextRunTime: nextRun,
 			LastResult: t.LastResult, LastResultHex: fmt.Sprintf("0x%08X", uint32(t.LastResult)),
 		})
 	}
