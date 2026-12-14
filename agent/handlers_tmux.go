@@ -7,13 +7,17 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"command-relay-mcp/internal/proto"
 )
 
 const (
-	tmuxMaxSteps           = 64
-	tmuxMaxTextStepBytes   = 16384
+	tmuxMaxSteps         = 64
+	tmuxMaxTextStepBytes = 16384
+	// tmux rejects a send-keys command line of roughly 16 KiB with "command too
+	// long"; half of that leaves room for the pane ID and other arguments.
+	tmuxTextChunkBytes     = 8192
 	tmuxMaxTotalTextBytes  = 65536
 	tmuxStderrExcerptBytes = 256
 )
@@ -128,26 +132,52 @@ func (h *TmuxHandlers) Send(ctx context.Context, raw json.RawMessage) (any, *pro
 		if ctx.Err() != nil {
 			return nil, tmuxStepError(proto.ErrTimeout, i, len(p.Steps), "request was canceled")
 		}
-		args := []string{"-N", "send-keys", "-t", p.PaneID}
+		var calls [][]string
 		if step.Key != "" {
-			args = append(args, step.Key)
+			calls = [][]string{{"-N", "send-keys", "-t", p.PaneID, step.Key}}
 		} else {
-			// tmux reads a trailing ";" in an argument as a command separator.
-			text := step.Text
-			if strings.HasSuffix(text, ";") {
-				text = text[:len(text)-1] + `\;`
+			for _, chunk := range splitTmuxText(step.Text) {
+				// tmux reads a trailing ";" in an argument as a command separator.
+				if strings.HasSuffix(chunk, ";") {
+					chunk = chunk[:len(chunk)-1] + `\;`
+				}
+				calls = append(calls, []string{"-N", "send-keys", "-l", "-t", p.PaneID, "--", chunk})
 			}
-			args = []string{"-N", "send-keys", "-l", "-t", p.PaneID, "--", text}
 		}
-		result, rpcErr := h.run(ctx, args...)
-		if rpcErr != nil {
-			return nil, tmuxStepError(rpcErr.Code, i, len(p.Steps), rpcErr.Message)
-		}
-		if !exitedOK(result) {
-			return nil, tmuxStepError(proto.ErrInternal, i, len(p.Steps), tmuxStderr(result))
+		for j, args := range calls {
+			if j > 0 && ctx.Err() != nil {
+				return nil, tmuxStepError(proto.ErrTimeout, i, len(p.Steps), "request was canceled")
+			}
+			result, rpcErr := h.run(ctx, args...)
+			if rpcErr != nil {
+				return nil, tmuxStepError(rpcErr.Code, i, len(p.Steps), rpcErr.Message)
+			}
+			if !exitedOK(result) {
+				return nil, tmuxStepError(proto.ErrInternal, i, len(p.Steps), tmuxStderr(result))
+			}
 		}
 	}
 	return TmuxSendResult{StepsSent: len(p.Steps)}, nil
+}
+
+// splitTmuxText cuts text into chunks of at most tmuxTextChunkBytes bytes,
+// moving each cut back to the start of the rune it would split. When no rune
+// start lies within the last UTFMax bytes before the limit (invalid UTF-8), the
+// cut stays at the byte limit.
+func splitTmuxText(text string) []string {
+	var chunks []string
+	for len(text) > tmuxTextChunkBytes {
+		cut := tmuxTextChunkBytes
+		for back := 0; back < utf8.UTFMax; back++ {
+			if utf8.RuneStart(text[tmuxTextChunkBytes-back]) {
+				cut = tmuxTextChunkBytes - back
+				break
+			}
+		}
+		chunks = append(chunks, text[:cut])
+		text = text[cut:]
+	}
+	return append(chunks, text)
 }
 
 func tmuxStepError(code string, index, total int, detail string) *proto.RPCError {
