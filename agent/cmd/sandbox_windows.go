@@ -72,9 +72,9 @@ func setupSandbox(ctx context.Context, cfg agent.Config) (*agent.Manager, bool, 
 	}
 
 	sandboxBackend := backend.NewAppContainerBackend(cfg.DefaultShell, profile)
-	if !agent.ProbeSandbox(sandboxBackend) {
-		log.Print("agent: command_read disabled: the sandbox probe command did not run to exit 0 inside the AppContainer in time (it failed, or timed out; for example, a LocalSystem service cannot start PowerShell there, or PowerShell 7.4 cannot load its core modules when COMMAND_READ_ROOTS leaves the drive root unreadable)")
-		return nil, false, "AppContainer sandbox probe failed"
+	if ok, detail := agent.ProbeSandbox(sandboxBackend); !ok {
+		log.Printf("agent: command_read disabled: the sandbox probe command did not run to exit 0 inside the AppContainer in time (it failed, or timed out; for example, a LocalSystem service cannot start PowerShell there, or PowerShell 7.4 cannot load its core modules when COMMAND_READ_ROOTS leaves the drive root unreadable): %s", detail)
+		return nil, false, "AppContainer sandbox probe failed: " + detail
 	}
 	mgr := agent.NewManager(sandboxBackend, cfg.StdoutBufferBytes, cfg.StderrBufferBytes, cfg.FinishedProcessTTL)
 	mgr.StartGC(ctx, time.Minute)
