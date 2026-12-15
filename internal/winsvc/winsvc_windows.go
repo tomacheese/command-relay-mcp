@@ -1,6 +1,7 @@
 package winsvc
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -33,40 +34,78 @@ func StateName(state svc.State) string {
 	}
 }
 
-// WaitForState polls s until it reaches want or timeout elapses.
-func WaitForState(s *mgr.Service, want svc.State, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+// serviceHandle is the part of *mgr.Service that Stop and WaitForState use,
+// so their polling logic can be tested without a real service.
+type serviceHandle interface {
+	Query() (svc.Status, error)
+	Control(c svc.Cmd) (svc.Status, error)
+}
+
+const pollInterval = 250 * time.Millisecond
+
+var errPollTimeout = errors.New("poll timeout")
+
+// pollState queries h until done accepts its state or deadline has passed. It
+// always queries at least once and returns the last state seen, with
+// errPollTimeout when the deadline passed first.
+func pollState(h serviceHandle, name string, done func(svc.State) bool, deadline time.Time) (svc.State, error) {
 	for {
-		status, err := s.Query()
+		status, err := h.Query()
 		if err != nil {
-			return fmt.Errorf("query service %s: %w", s.Name, err)
+			return 0, fmt.Errorf("query service %s: %w", name, err)
 		}
-		if status.State == want {
-			return nil
+		if done(status.State) {
+			return status.State, nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("service %s is %s, want %s after %s", s.Name, StateName(status.State), StateName(want), timeout)
+			return status.State, errPollTimeout
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(pollInterval)
 	}
 }
 
-// Stop asks s to stop and waits for it to reach STOPPED. A service that is
-// already stopped is left alone.
-func Stop(s *mgr.Service, timeout time.Duration) error {
-	status, err := s.Query()
-	if err != nil {
-		return fmt.Errorf("query service %s: %w", s.Name, err)
+func waitStopped(h serviceHandle, name string, timeout time.Duration, deadline time.Time) error {
+	state, err := pollState(h, name, func(s svc.State) bool { return s == svc.Stopped }, deadline)
+	if errors.Is(err, errPollTimeout) {
+		return fmt.Errorf("service %s is %s, want %s after %s", name, StateName(state), StateName(svc.Stopped), timeout)
 	}
-	if status.State == svc.Stopped {
+	return err
+}
+
+// WaitForState polls s until it reaches want or timeout elapses.
+func WaitForState(s *mgr.Service, want svc.State, timeout time.Duration) error {
+	state, err := pollState(s, s.Name, func(got svc.State) bool { return got == want }, time.Now().Add(timeout))
+	if errors.Is(err, errPollTimeout) {
+		return fmt.Errorf("service %s is %s, want %s after %s", s.Name, StateName(state), StateName(want), timeout)
+	}
+	return err
+}
+
+// Stop asks s to stop and waits for it to reach STOPPED within timeout. A
+// service that is already stopped is left alone. A service in START_PENDING
+// rejects the stop control, so Stop first waits for it to leave that state.
+func Stop(s *mgr.Service, timeout time.Duration) error {
+	return stop(s, s.Name, timeout)
+}
+
+func stop(h serviceHandle, name string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	state, err := pollState(h, name, func(s svc.State) bool { return s != svc.StartPending }, deadline)
+	if errors.Is(err, errPollTimeout) {
+		return fmt.Errorf("service %s is still start pending after %s, cannot stop it", name, timeout)
+	}
+	if err != nil {
+		return err
+	}
+	if state == svc.Stopped {
 		return nil
 	}
-	if status.State != svc.StopPending {
-		if _, err := s.Control(svc.Stop); err != nil {
-			return fmt.Errorf("stop service %s: %w", s.Name, err)
+	if state != svc.StopPending {
+		if _, err := h.Control(svc.Stop); err != nil {
+			return fmt.Errorf("stop service %s: %w", name, err)
 		}
 	}
-	return WaitForState(s, svc.Stopped, timeout)
+	return waitStopped(h, name, timeout, deadline)
 }
 
 // Start starts s and waits for it to reach RUNNING.

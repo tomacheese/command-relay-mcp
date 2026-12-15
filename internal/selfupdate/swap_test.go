@@ -12,13 +12,19 @@ import (
 // callback may inspect the file system, so tests can assert which binary was
 // in place when the service was started.
 type fakeService struct {
-	calls   []string
-	stopErr error
-	starts  []func() error // consumed one per Start call; empty means success
+	calls    []string
+	stopErr  error
+	stopErrs []error        // when set, consumed one per Stop call instead of stopErr
+	starts   []func() error // consumed one per Start call; empty means success
 }
 
 func (f *fakeService) Stop(time.Duration) error {
 	f.calls = append(f.calls, "stop")
+	if len(f.stopErrs) > 0 {
+		next := f.stopErrs[0]
+		f.stopErrs = f.stopErrs[1:]
+		return next
+	}
 	return f.stopErr
 }
 
@@ -148,6 +154,34 @@ func TestSwapBinaries_RollsBackWhenNewVersionDoesNotStart(t *testing.T) {
 	}
 	if !equalCalls(runningWhenStarted, []string{"new version", "old version"}) {
 		t.Fatalf("binaries at start = %v, want new then old", runningWhenStarted)
+	}
+	if got := readFile(t, target); got != "old version" {
+		t.Fatalf("target = %q, want the old version restored", got)
+	}
+	if got := readFile(t, target+".failed"); got != "new version" {
+		t.Fatalf(".failed = %q, want the failed version set aside", got)
+	}
+}
+
+func TestSwapBinaries_RollbackDoesNotStartWhenStopFails(t *testing.T) {
+	target, staged := setup(t)
+	service := &fakeService{
+		stopErrs: []error{nil, errors.New("not valid for this service")},
+		starts:   []func() error{func() error { return errors.New("still start pending") }},
+	}
+	rolledBack := false
+	err := swapBinaries(service, target, staged, func() { rolledBack = true })
+	want := "the new version did not reach RUNNING, rolled back to the previous binary: still start pending\n" +
+		"not valid for this service\n" +
+		"the service was not restarted because it could not be stopped"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+	if !equalCalls(service.calls, []string{"stop", "start", "stop"}) {
+		t.Fatalf("calls = %v, want no start after the failed stop", service.calls)
+	}
+	if !rolledBack {
+		t.Fatal("onRollback did not run")
 	}
 	if got := readFile(t, target); got != "old version" {
 		t.Fatalf("target = %q, want the old version restored", got)
