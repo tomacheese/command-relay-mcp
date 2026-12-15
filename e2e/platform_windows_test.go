@@ -85,7 +85,7 @@ func newSandboxManager(t *testing.T) *agent.Manager {
 		}
 	})
 	sandboxBackend := backend.NewAppContainerBackend(testShell, profile)
-	if !agent.ProbeSandbox(sandboxBackend) {
+	if ok, _ := agent.ProbeSandbox(sandboxBackend); !ok {
 		return nil
 	}
 	return agent.NewManager(sandboxBackend, 4<<20, 4<<20, time.Hour)

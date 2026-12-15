@@ -153,7 +153,7 @@ func repoRootForTest(t *testing.T) string {
 func TestCommandRead_DeniesWriteOutsideScratchAndRecordsHistory(t *testing.T) {
 	agentBin := buildAgentBinaryForSandboxTest(t)
 	sandboxBackend := backend.NewSandboxedBackend(agentBin, []string{"/bin/bash", "-lc"})
-	if !ProbeSandbox(sandboxBackend) {
+	if ok, _ := ProbeSandbox(sandboxBackend); !ok {
 		t.Skip("Landlock not supported on this kernel")
 	}
 	sandboxMgr := NewManager(sandboxBackend, 4<<20, 4<<20, time.Hour)

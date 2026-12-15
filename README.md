@@ -371,6 +371,7 @@ Differences from the Linux sandbox:
 
 - Reads cover what the grant propagates to. Folders with a protected (non-inheriting) DACL, such as another user's profile, objects with an explicit deny, and anything the Agent's account cannot change the DACL of stay unreadable.
 - A `LocalSystem` service cannot start PowerShell (Windows PowerShell 5.1 or PowerShell 7) inside the container, so there `command_read` is unsupported when the default shell is PowerShell. Install with `--account user` to use it. `uninstall` removes the profile of the invoking account only, so the profile folder of a `LocalSystem` service stays behind.
+- When the startup probe fails, the Agent log and `capabilities.sandbox.reason` carry the cause: the start or setup error, the exit code (also in hex) with a short stderr excerpt, or a timeout.
 - PowerShell 7.4.x cannot load its core cmdlets in the container unless the drive root itself is readable, which the default (all fixed drives) satisfies. With a narrowing `COMMAND_READ_ROOTS` the startup probe notices and disables `command_read` with a log message; use PowerShell 7.6 or newer, Windows PowerShell 5.1, or include the drive root.
 - PowerShell (Windows PowerShell 5.1 and PowerShell 7 alike) runs in ConstrainedLanguage mode in the container: .NET method calls and `New-Object` of non-core types fail, so use native programs for such tasks.
 - `TEMP` and `TMP` point to a read-only folder and cannot be pointed at the scratch directory. The scratch directory path is in `RC_SANDBOX_SCRATCH_DIR`; a command that writes to `%TEMP%` fails.

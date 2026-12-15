@@ -44,7 +44,7 @@ func processAlive(pid int) bool {
 func newSandboxManager(t *testing.T) *agent.Manager {
 	t.Helper()
 	sandboxBackend := backend.NewSandboxedBackend(realAgentBinary(t), testShell)
-	if !agent.ProbeSandbox(sandboxBackend) {
+	if ok, _ := agent.ProbeSandbox(sandboxBackend); !ok {
 		return nil
 	}
 	return agent.NewManager(sandboxBackend, 4<<20, 4<<20, time.Hour)
