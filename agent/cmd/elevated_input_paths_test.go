@@ -43,3 +43,16 @@ func TestElevatedInputDataSDDL(t *testing.T) {
 		t.Errorf("sddl = %q, want %q", got, want)
 	}
 }
+
+func TestAccountLookupName(t *testing.T) {
+	for in, want := range map[string]string{
+		`.\vmvadmin`:         "vmvadmin",
+		`HOST\alice`:         `HOST\alice`,
+		`alice@corp.example`: "alice@corp.example",
+		`vmvadmin`:           "vmvadmin",
+	} {
+		if got := accountLookupName(in); got != want {
+			t.Errorf("accountLookupName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

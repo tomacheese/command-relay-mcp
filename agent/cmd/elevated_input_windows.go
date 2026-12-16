@@ -37,7 +37,7 @@ func runInstallElevatedInput(args []string) error {
 	if err != nil {
 		return err
 	}
-	sid, _, _, err := windows.LookupSID("", account)
+	sid, _, _, err := windows.LookupSID("", accountLookupName(account))
 	if err != nil {
 		return fmt.Errorf("look up the SID of %s: %w", account, err)
 	}

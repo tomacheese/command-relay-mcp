@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"command-relay-mcp/agent"
 )
@@ -49,4 +50,11 @@ func parseElevatedInputArgs(subcommand string, args []string) error {
 // from ProgramData, where every user may create files.
 func elevatedInputDataSDDL(allowedSID string) string {
 	return "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;" + allowedSID + ")"
+}
+
+// accountLookupName turns the account name the SCM stores for a local account
+// (`.\name`) into one the SID lookup accepts. Names with a domain or in UPN
+// form are kept.
+func accountLookupName(serviceStartName string) string {
+	return strings.TrimPrefix(serviceStartName, `.\`)
 }
