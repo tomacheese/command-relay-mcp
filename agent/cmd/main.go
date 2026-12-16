@@ -184,7 +184,12 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	d.Handle(proto.MethodContentGrep, fileHandlers.Grep)
 
 	caps := buildCapabilities(runtime.GOOS, sandboxSupported, sandboxReason, updater.DisabledReason(), exec.LookPath)
-	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater)
+	// The first measurement completes before the first hello so the Gateway
+	// has values from the start.
+	prober := agent.NewProber(agent.CollectProbes)
+	prober.Measure(ctx)
+	go prober.Run(ctx)
+	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater).WithProbeSource(prober)
 
 	log.Printf("agent: connecting to %s as device %q", cfg.RedactedGatewayURL(), cfg.DeviceID)
 	runErr := conn.Run(ctx)

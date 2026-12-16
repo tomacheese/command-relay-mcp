@@ -49,6 +49,7 @@ func NewWSServer(reg *Registry, verify DeviceVerifier) http.Handler {
 
 		conn := newAgentConn(ws, hello)
 		conn.onUpdate = func(st proto.UpdateStatus) { reg.SetUpdateStatus(conn, st) }
+		conn.onProbes = func(p proto.Probes) { reg.SetProbes(conn, p) }
 		reg.Register(conn)
 		defer reg.Unregister(conn)
 		log.Printf("gateway: agent %s connected (os=%s arch=%s)", hello.DeviceID, hello.OS, hello.Arch)

@@ -17,7 +17,10 @@ type DeviceInfo struct {
 	Capabilities proto.Capabilities
 	// Update is the last auto-update status the Agent reported; nil when it
 	// never reported one (an Agent that predates the feature).
-	Update    *proto.UpdateStatus
+	Update *proto.UpdateStatus
+	// Probes is the last set of measured probes the Agent reported; nil when
+	// it reported none.
+	Probes    *proto.Probes
 	Connected bool
 	// LastSeenAt is the last connect or disconnect time.
 	LastSeenAt time.Time
@@ -32,6 +35,7 @@ type KnownDevice struct {
 	AgentVersion string              `json:"agent_version"`
 	Capabilities proto.Capabilities  `json:"capabilities"`
 	Update       *proto.UpdateStatus `json:"update,omitempty"`
+	Probes       *proto.Probes       `json:"probes,omitempty"`
 	LastSeenAt   time.Time           `json:"last_seen_at"`
 }
 
@@ -64,7 +68,7 @@ func (r *Registry) Register(c *AgentConn) {
 	r.conns[c.deviceID] = c
 	r.known[c.deviceID] = &KnownDevice{
 		DeviceID: c.deviceID, OS: c.os, Arch: c.arch, AgentVersion: c.agentVersion,
-		Capabilities: c.capabilities, Update: c.update, LastSeenAt: r.now(),
+		Capabilities: c.capabilities, Update: c.update, Probes: c.probes, LastSeenAt: r.now(),
 	}
 	save := r.snapshotLocked()
 	r.mu.Unlock()
@@ -88,6 +92,26 @@ func (r *Registry) SetUpdateStatus(c *AgentConn, st proto.UpdateStatus) {
 		return
 	}
 	r.known[c.deviceID].Update = &clean
+	save := r.snapshotLocked()
+	r.mu.Unlock()
+	save()
+}
+
+// SetProbes records the probes pushed by c, with the same superseded-connection
+// rule as SetUpdateStatus. A frame with no probe left after sanitizing clears
+// the stored value.
+func (r *Registry) SetProbes(c *AgentConn, p proto.Probes) {
+	clean := p.Sanitized()
+	r.mu.Lock()
+	if r.conns[c.deviceID] != c {
+		r.mu.Unlock()
+		return
+	}
+	if clean.IsEmpty() {
+		r.known[c.deviceID].Probes = nil
+	} else {
+		r.known[c.deviceID].Probes = &clean
+	}
 	save := r.snapshotLocked()
 	r.mu.Unlock()
 	save()
@@ -155,6 +179,10 @@ func (r *Registry) List() []DeviceInfo {
 		if k.Update != nil {
 			u := *k.Update
 			info.Update = &u
+		}
+		if k.Probes != nil {
+			p := *k.Probes
+			info.Probes = &p
 		}
 		out = append(out, info)
 	}

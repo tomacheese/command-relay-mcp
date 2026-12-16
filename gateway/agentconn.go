@@ -35,6 +35,11 @@ type AgentConn struct {
 	update *proto.UpdateStatus
 	// onUpdate receives every later update_status frame; nil ignores them.
 	onUpdate func(proto.UpdateStatus)
+	// probes is the hello's measured probes (sanitized); nil for an Agent
+	// that reports none.
+	probes *proto.Probes
+	// onProbes receives every later probe_status frame; nil ignores them.
+	onProbes func(proto.Probes)
 
 	ws      *websocket.Conn
 	writeMu sync.Mutex // coder/websocket requires concurrent writers to serialize themselves
@@ -52,6 +57,11 @@ func newAgentConn(ws *websocket.Conn, hello proto.Hello) *AgentConn {
 	if hello.Update != nil {
 		clean := hello.Update.Sanitized()
 		c.update = &clean
+	}
+	if hello.Probes != nil {
+		if clean := hello.Probes.Sanitized(); !clean.IsEmpty() {
+			c.probes = &clean
+		}
 	}
 	return c
 }
@@ -136,6 +146,10 @@ func (c *AgentConn) readLoop(ctx context.Context) error {
 			c.handleUpdateStatus(data)
 			continue
 		}
+		if resp.Type == proto.TypeProbeStatus {
+			c.handleProbeStatus(data)
+			continue
+		}
 		c.mu.Lock()
 		ch, ok := c.pending[resp.RequestID]
 		c.mu.Unlock()
@@ -153,6 +167,17 @@ func (c *AgentConn) handleUpdateStatus(data []byte) {
 	}
 	if c.onUpdate != nil {
 		c.onUpdate(msg.Update)
+	}
+}
+
+func (c *AgentConn) handleProbeStatus(data []byte) {
+	var msg proto.ProbeStatusMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		log.Printf("gateway: malformed probe_status from device %q: %v", c.deviceID, err)
+		return
+	}
+	if c.onProbes != nil {
+		c.onProbes(msg.Probes)
 	}
 }
 

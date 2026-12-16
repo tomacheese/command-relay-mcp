@@ -15,6 +15,9 @@ const (
 	// TypeUpdateStatus is an unsolicited Agent-to-Gateway message carrying
 	// the Agent's current auto-update state.
 	TypeUpdateStatus = "update_status"
+	// TypeProbeStatus is an unsolicited Agent-to-Gateway message carrying
+	// the Agent's latest measured probes.
+	TypeProbeStatus = "probe_status"
 )
 
 // Method names identify the RPC being invoked, e.g. "process.read".
@@ -397,6 +400,9 @@ type Hello struct {
 	Capabilities Capabilities `json:"capabilities"`
 	// Update is nil for Agents that predate auto-update reporting.
 	Update *UpdateStatus `json:"update,omitempty"`
+	// Probes is nil for Agents that predate probe reporting or have nothing
+	// to measure.
+	Probes *Probes `json:"probes,omitempty"`
 }
 
 // Request is a single RPC call multiplexed on the Agent<->Gateway
