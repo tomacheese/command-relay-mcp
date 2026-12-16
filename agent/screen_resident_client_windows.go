@@ -19,6 +19,7 @@ import (
 const (
 	residentConnectTimeout = 3 * time.Second
 	wtsUserName            = 5 // WTS_INFO_CLASS WTSUserName
+	wtsDomainName          = 7 // WTS_INFO_CLASS WTSDomainName
 )
 
 // Seams so tests can point the client at an in-process server and a chosen
@@ -38,9 +39,13 @@ var (
 )
 
 func wtsSessionUserName(session uint32) (string, error) {
+	return wtsSessionString(session, wtsUserName)
+}
+
+func wtsSessionString(session uint32, infoClass uintptr) (string, error) {
 	var buf *uint16
 	var size uint32
-	r, _, callErr := procWTSQuerySessionInformationW.Call(0, uintptr(session), wtsUserName, uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&size)))
+	r, _, callErr := procWTSQuerySessionInformationW.Call(0, uintptr(session), infoClass, uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&size)))
 	if r == 0 {
 		return "", fmt.Errorf("WTSQuerySessionInformation: %w", callErr)
 	}

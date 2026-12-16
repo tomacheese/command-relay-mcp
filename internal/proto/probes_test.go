@@ -102,3 +102,17 @@ func TestProbeStatusMessageRoundTrip(t *testing.T) {
 		t.Errorf("json = %s, want %s", data, want)
 	}
 }
+
+func TestElevatedInputProbeSanitizeAndIsEmpty(t *testing.T) {
+	if (Probes{ElevatedInput: &Probe{Value: ElevatedInputAvailable}}).IsEmpty() {
+		t.Error("Probes with only elevated_input: IsEmpty = true, want false")
+	}
+	got := Probes{ElevatedInput: &Probe{Value: "bogus"}}.Sanitized()
+	if want := (Probe{Value: ProbeUnknown, Reason: `unrecognized value "bogus"`}); *got.ElevatedInput != want {
+		t.Errorf("elevated_input = %+v, want %+v", *got.ElevatedInput, want)
+	}
+	keep := Probes{ElevatedInput: &Probe{Value: ElevatedInputUnavailable, Reason: "not installed", MeasuredAt: "2026-12-16T01:02:03Z"}}.Sanitized()
+	if want := (Probe{Value: ElevatedInputUnavailable, Reason: "not installed", MeasuredAt: "2026-12-16T01:02:03Z"}); *keep.ElevatedInput != want {
+		t.Errorf("elevated_input = %+v, want %+v", *keep.ElevatedInput, want)
+	}
+}

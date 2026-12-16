@@ -208,3 +208,19 @@ func TestDevicesList_DoesNotCallTheAgent(t *testing.T) {
 		t.Fatalf("Agent received requests %v from devices_list, want none", d.calls)
 	}
 }
+
+func TestWSServer_StoresPushedElevatedInputProbe(t *testing.T) {
+	reg := NewRegistry()
+	wsSrv := newFakeAgentServer(t, reg)
+	defer wsSrv.Close()
+	d := newTestDialedDevice(t, wsSrv.URL, "pine")
+	defer d.Close()
+	waitForDevice(t, reg, "pine", true)
+
+	sendProbeStatus(t, d.ws, proto.Probes{ElevatedInput: &proto.Probe{Value: proto.ElevatedInputUnavailable, Reason: "not installed", MeasuredAt: "2026-12-16T10:00:00+09:00"}})
+	waitForProbes(t, reg, "pine", proto.Probes{ElevatedInput: &proto.Probe{Value: proto.ElevatedInputUnavailable, Reason: "not installed", MeasuredAt: "2026-12-16T01:00:00Z"}})
+	want := map[string]any{"elevated_input": map[string]any{"value": "unavailable", "reason": "not installed", "measured_at": "2026-12-16T01:00:00Z"}}
+	if got := rawDevicesList(t, reg)[0]["capabilities"].(map[string]any)["probes"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("probes = %#v, want %#v", got, want)
+	}
+}

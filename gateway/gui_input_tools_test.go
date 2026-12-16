@@ -83,10 +83,16 @@ func TestGUIInputToolsForwardParamsAndReturnTheAgentResult(t *testing.T) {
 		{"keyboard_send", proto.MethodKeyboardSend, map[string]any{"window": 66, "steps": []any{map[string]any{"text": "hi"}, map[string]any{"key": "Ctrl+S"}}},
 			`{"window":66,"steps":[{"text":"hi"},{"key":"Ctrl+S"}]}`, "units_sent", 5},
 		{"mouse_click", proto.MethodMouseClick, map[string]any{"window": 66, "x": 3, "y": 4, "button": "right"}, `{"window":66,"x":3,"y":4,"button":"right"}`, "screen_x", 13},
+		{"window_focus elevated", proto.MethodWindowFocus, map[string]any{"window": 66, "elevated": true}, `{"window":66,"elevated":true}`, "handle", 66},
+		{"keyboard_send elevated", proto.MethodKeyboardSend, map[string]any{"window": 66, "steps": []any{map[string]any{"key": "Escape"}}, "elevated": true},
+			`{"window":66,"steps":[{"key":"Escape"}],"elevated":true}`, "units_sent", 5},
+		{"mouse_click elevated", proto.MethodMouseClick, map[string]any{"window": 66, "x": 3, "y": 4, "elevated": true}, `{"window":66,"x":3,"y":4,"elevated":true}`, "screen_x", 13},
+		{"mouse_click elevated false", proto.MethodMouseClick, map[string]any{"window": 66, "x": 3, "y": 4, "elevated": false}, `{"window":66,"x":3,"y":4}`, "screen_x", 13},
 	}
 	for _, c := range cases {
 		c.args["device_id"] = "win"
-		res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: c.tool, Arguments: c.args})
+		tool := strings.TrimSuffix(strings.TrimSuffix(c.tool, " elevated false"), " elevated")
+		res, err := e.session.CallTool(e.ctx, &mcp.CallToolParams{Name: tool, Arguments: c.args})
 		if err != nil || res.IsError {
 			t.Fatalf("%s: %v %+v", c.tool, err, res)
 		}
@@ -176,6 +182,29 @@ func TestGUIInputToolDescriptionsNameTheirErrorCodes(t *testing.T) {
 		for _, code := range append(append([]string{}, common...), want...) {
 			if !strings.Contains(tool.Description, code) {
 				t.Errorf("%s description does not mention %q", tool.Name, code)
+			}
+		}
+	}
+}
+
+func TestGUIInputElevatedIsDocumentedOnlyOnTheThreeInputTools(t *testing.T) {
+	e := newBatchEnv(t)
+	tools, err := e.session.ListTools(e.ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tool := range tools.Tools {
+		documented := strings.Contains(tool.Description, proto.ErrElevatedInputUnavailable)
+		schema, _ := json.Marshal(tool.InputSchema)
+		hasArg := strings.Contains(string(schema), `"elevated"`)
+		switch tool.Name {
+		case "window_focus", "keyboard_send", "mouse_click":
+			if !documented || !hasArg {
+				t.Errorf("%s: documents elevated_input_unavailable = %v, has elevated argument = %v, want both", tool.Name, documented, hasArg)
+			}
+		case "window_list":
+			if documented || hasArg {
+				t.Errorf("window_list: documents elevated_input_unavailable = %v, has elevated argument = %v, want neither", documented, hasArg)
 			}
 		}
 	}

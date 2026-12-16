@@ -87,15 +87,21 @@ func residentCapture(p screenParams) (proto.ScreenCaptureResult, error) {
 	return captureScreenStage(p, screenStageUser)
 }
 
-// createScreenPipe creates the single pipe instance. FILE_FLAG_FIRST_PIPE_INSTANCE
-// makes creation fail when the name is already taken, so a squatter cannot
-// receive requests meant for this helper.
+// createScreenPipe creates the resident helper's pipe, open to its own user
+// and SYSTEM.
 func createScreenPipe(name string) (windows.Handle, error) {
 	user, err := ownUserSID()
 	if err != nil {
 		return 0, err
 	}
-	sd, err := windows.SecurityDescriptorFromString(screenPipeSDDL(user.String()))
+	return createPipe(name, screenPipeSDDL(user.String()))
+}
+
+// createPipe creates the single pipe instance. FILE_FLAG_FIRST_PIPE_INSTANCE
+// makes creation fail when the name is already taken, so a squatter cannot
+// receive requests meant for this server.
+func createPipe(name, sddl string) (windows.Handle, error) {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return 0, fmt.Errorf("build the pipe security descriptor: %w", err)
 	}
@@ -118,9 +124,17 @@ func createScreenPipe(name string) (windows.Handle, error) {
 // createScreenPipeWithRetry waits for the previous helper to release the name
 // during a hand-over to a replaced binary.
 func createScreenPipeWithRetry(ctx context.Context, name string, budget time.Duration) (windows.Handle, error) {
+	user, err := ownUserSID()
+	if err != nil {
+		return 0, err
+	}
+	return createPipeWithRetry(ctx, name, screenPipeSDDL(user.String()), budget)
+}
+
+func createPipeWithRetry(ctx context.Context, name, sddl string, budget time.Duration) (windows.Handle, error) {
 	deadline := time.Now().Add(budget)
 	for {
-		handle, err := createScreenPipe(name)
+		handle, err := createPipe(name, sddl)
 		if err == nil {
 			return handle, nil
 		}
@@ -152,8 +166,16 @@ func serveScreenResident(ctx context.Context, pipeName string, firstInstanceBudg
 	return serveScreenPipe(ctx, pipe, capture)
 }
 
-// serveScreenPipe serves clients on pipe, which it closes on return.
+// serveScreenPipe serves screen helper clients on pipe, which it closes on
+// return.
 func serveScreenPipe(ctx context.Context, pipe windows.Handle, capture func(screenParams) (proto.ScreenCaptureResult, error)) error {
+	return serveNamedPipe(ctx, pipe, func() { serveScreenConnection(pipe, capture) })
+}
+
+// serveNamedPipe runs serve for one client at a time on pipe, which it closes
+// on return. serve runs with a client connected and the pipe is disconnected
+// after it returns.
+func serveNamedPipe(ctx context.Context, pipe windows.Handle, serve func()) error {
 	defer windows.CloseHandle(pipe)
 
 	done := make(chan struct{})
@@ -197,7 +219,7 @@ func serveScreenPipe(ctx context.Context, pipe windows.Handle, capture func(scre
 			continue
 		}
 		failures = 0
-		serveScreenConnection(pipe, capture)
+		serve()
 		windows.DisconnectNamedPipe(pipe)
 	}
 	return nil
@@ -274,6 +296,11 @@ func serveScreenConnection(pipe windows.Handle, capture func(screenParams) (prot
 		log.Printf("agent: screen helper: encode the response: %v", err)
 		return
 	}
+	respondOnPipe(pipe, payload)
+}
+
+// respondOnPipe writes payload and waits for the client to read it.
+func respondOnPipe(pipe windows.Handle, payload []byte) {
 	if err := writeAll(pipe, payload, residentWriteTimeout); err != nil {
 		log.Printf("agent: screen helper: write the response: %v", err)
 		return

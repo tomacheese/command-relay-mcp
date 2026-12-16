@@ -61,3 +61,20 @@ func TestInputMethodsMutatingClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestElevatedFlagIsOmittedUnlessTrue(t *testing.T) {
+	key := "Escape"
+	cases := map[string]struct {
+		got, want string
+	}{
+		"focus true":    {marshalString(t, WindowFocusParams{Window: 5, Elevated: true}), `{"window":5,"elevated":true}`},
+		"keyboard true": {marshalString(t, KeyboardSendParams{Window: 5, Steps: []KeyboardStep{{Key: &key}}, Elevated: true}), `{"window":5,"steps":[{"key":"Escape"}],"elevated":true}`},
+		"mouse true":    {marshalString(t, MouseClickParams{Window: 5, X: 1, Y: 2, Elevated: true}), `{"window":5,"x":1,"y":2,"elevated":true}`},
+		"mouse false":   {marshalString(t, MouseClickParams{Window: 5, X: 1, Y: 2}), `{"window":5,"x":1,"y":2}`},
+	}
+	for name, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s: json = %s, want %s", name, c.got, c.want)
+		}
+	}
+}
