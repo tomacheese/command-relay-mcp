@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -75,6 +76,7 @@ func startElevatedTestService(t *testing.T) *elevatedTestEnv {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- serveElevatedInput(ctx, name, cfg) }()
+	waitForPipe(t, name)
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -84,6 +86,24 @@ func startElevatedTestService(t *testing.T) *elevatedTestEnv {
 		}
 	})
 	return env
+}
+
+// waitForPipe blocks until the service has created its pipe: a client that
+// connects earlier finds no pipe at all.
+func waitForPipe(t *testing.T, name string) {
+	t.Helper()
+	namePtr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if r, _, _ := procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(namePtr)), 50); r != 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the pipe %s was not created within 5s", name)
 }
 
 func elevatedFocusRequest() []byte {
