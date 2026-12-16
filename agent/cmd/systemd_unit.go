@@ -80,6 +80,41 @@ func renderUnit(template string, environ []string) (string, error) {
 	return strings.Join(out, "\n"), nil
 }
 
+// stateDir is the directory systemd creates for StateDirectory=command-relay-agent
+// in a user manager. A relative XDG_STATE_HOME is ignored, as the XDG
+// specification requires.
+func stateDir(home, xdgStateHome string) string {
+	state := filepath.Join(home, ".local", "state")
+	if filepath.IsAbs(xdgStateHome) {
+		state = xdgStateHome
+	}
+	return filepath.Join(state, installDirName)
+}
+
+// parseUnitEnv returns the Environment= settings of a unit as renderUnit
+// writes them: quoted `"KEY=value"` entries (reversing systemdEscape) and the
+// template's unquoted `KEY=value` ones. A later line wins.
+func parseUnitEnv(unit string) map[string]string {
+	env := map[string]string{}
+	for _, line := range strings.Split(unit, "\n") {
+		entry, ok := strings.CutPrefix(line, "Environment=")
+		if !ok {
+			continue
+		}
+		if quoted, ok := strings.CutPrefix(entry, `"`); ok {
+			entry = systemdUnescape(strings.TrimSuffix(quoted, `"`))
+		}
+		if key, value, ok := strings.Cut(entry, "="); ok {
+			env[key] = value
+		}
+	}
+	return env
+}
+
+func systemdUnescape(v string) string {
+	return strings.NewReplacer(`\\`, `\`, `\"`, `"`, `%%`, `%`).Replace(v)
+}
+
 // systemdEscape quotes a value for Environment="...": backslash and double
 // quote are escaped and % is doubled so it is not read as a specifier.
 func systemdEscape(v string) string {

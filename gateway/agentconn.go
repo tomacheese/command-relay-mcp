@@ -40,6 +40,9 @@ type AgentConn struct {
 	probes *proto.Probes
 	// onProbes receives every later probe_status frame; nil ignores them.
 	onProbes func(proto.Probes)
+	// onDeregister handles a deregister frame naming deviceID and reports
+	// whether the device was removed; nil rejects every such frame.
+	onDeregister func(deviceID string) bool
 
 	ws      *websocket.Conn
 	writeMu sync.Mutex // coder/websocket requires concurrent writers to serialize themselves
@@ -150,6 +153,9 @@ func (c *AgentConn) readLoop(ctx context.Context) error {
 			c.handleProbeStatus(data)
 			continue
 		}
+		if resp.Type == proto.TypeDeregister {
+			return c.handleDeregister(ctx, data)
+		}
 		c.mu.Lock()
 		ch, ok := c.pending[resp.RequestID]
 		c.mu.Unlock()
@@ -179,6 +185,28 @@ func (c *AgentConn) handleProbeStatus(data []byte) {
 	if c.onProbes != nil {
 		c.onProbes(msg.Probes)
 	}
+}
+
+// handleDeregister ends the session: an accepted frame is acknowledged and the
+// connection closed normally (nil ends readLoop), a rejected one closes it
+// with a policy violation and no ack.
+func (c *AgentConn) handleDeregister(ctx context.Context, data []byte) error {
+	var msg proto.DeregisterMessage
+	err := json.Unmarshal(data, &msg)
+	if err == nil && c.onDeregister != nil && c.onDeregister(msg.DeviceID) {
+		ack, _ := json.Marshal(proto.DeregisterAckMessage{Type: proto.TypeDeregisterAck})
+		c.writeMu.Lock()
+		writeErr := c.ws.Write(ctx, websocket.MessageText, ack)
+		c.writeMu.Unlock()
+		if writeErr != nil {
+			log.Printf("gateway: ack to deregistered device %q failed: %v", c.deviceID, writeErr)
+		}
+		c.Close()
+		return nil
+	}
+	log.Printf("gateway: rejected deregister from device %q for %q", c.deviceID, msg.DeviceID)
+	c.ws.Close(websocket.StatusPolicyViolation, "deregister rejected")
+	return fmt.Errorf("deregister rejected")
 }
 
 // pingLoop periodically pings the Agent so idle infra between Agent and

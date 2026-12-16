@@ -17,10 +17,9 @@ import (
 func platformMain(args []string) bool {
 	if len(args) >= 2 {
 		commands := map[string]func() error{
-			"uninstall": runUninstall,
-			"start":     runStart,
-			"stop":      runStop,
-			"status":    runStatus,
+			"start":  runStart,
+			"stop":   runStop,
+			"status": runStatus,
 		}
 		switch sub := args[1]; sub {
 		case agent.ScreenHelperArg:
@@ -31,6 +30,8 @@ func platformMain(args []string) bool {
 			os.Exit(agent.RunScreenResident(args[1:]))
 		case "install":
 			exitWith(runInstall(args[2:]))
+		case "uninstall":
+			exitWith(runUninstall(args[2:]))
 		case "run":
 			return false
 		case "--apply-update":
