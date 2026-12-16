@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,33 +56,37 @@ func screenCaptureFailed(format string, args ...any) *proto.RPCError {
 	return &proto.RPCError{Code: proto.ErrCaptureFailed, Message: fmt.Sprintf(format, args...)}
 }
 
-// captureViaResident asks the helper that stays resident in the console
-// session to capture, which is the only way for an Agent that does not run as
-// LocalSystem to reach the interactive desktop.
-func captureViaResident(ctx context.Context, p screenParams) (proto.ScreenCaptureResult, error) {
+// callResident sends one request line to the helper that stays resident in
+// the console session and returns its raw response. It is the only way for an
+// Agent that does not run as LocalSystem to reach the interactive desktop.
+func callResident(ctx context.Context, request []byte) ([]byte, error) {
 	session := consoleSessionID()
 	if session == noConsoleSession {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrNoInteractiveSession, Message: "the machine has no console session to capture"}
+		return nil, &proto.RPCError{Code: proto.ErrNoInteractiveSession, Message: "the machine has no console session to capture"}
 	}
 	if name, err := consoleSessionUser(session); err == nil && name == "" {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrNoInteractiveSession, Message: "nobody is logged on to the console session"}
+		return nil, &proto.RPCError{Code: proto.ErrNoInteractiveSession, Message: "nobody is logged on to the console session"}
 	}
 
 	pipe, err := openScreenPipe(residentPipeName(session), residentConnectTimeout)
 	if err != nil {
-		return proto.ScreenCaptureResult{}, helperUnavailable("the screen capture helper is not running in the console session: it starts at logon (install --account user registers it), and it only runs for the account the Agent service uses (%v)", err)
+		return nil, helperUnavailable("the screen capture helper is not running in the console session: it starts at logon (install --account user registers it), and it only runs for the account the Agent service uses (%v)", err)
 	}
 	defer windows.CloseHandle(pipe)
 
 	if err := verifyScreenPipeServer(pipe, session); err != nil {
-		return proto.ScreenCaptureResult{}, err
+		return nil, err
 	}
 
 	remaining := time.Until(deadlineOf(ctx))
-	if err := writeAll(pipe, encodeScreenRequest(p), remaining); err != nil {
-		return proto.ScreenCaptureResult{}, screenCaptureFailed("send the request to the screen capture helper: %v", err)
+	if err := writeAll(pipe, request, remaining); err != nil {
+		return nil, screenCaptureFailed("send the request to the screen capture helper: %v", err)
 	}
-	out, err := readScreenResponse(pipe, time.Until(deadlineOf(ctx)))
+	return readScreenResponse(pipe, time.Until(deadlineOf(ctx)))
+}
+
+func captureViaResident(ctx context.Context, p screenParams) (proto.ScreenCaptureResult, error) {
+	out, err := callResident(ctx, encodeScreenRequest(p))
 	if err != nil {
 		return proto.ScreenCaptureResult{}, err
 	}
@@ -90,6 +95,25 @@ func captureViaResident(ctx context.Context, p screenParams) (proto.ScreenCaptur
 		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrSecureDesktopActive, Message: "the secure desktop (lock screen, UAC prompt) is active and cannot be captured when the Agent runs as a user account"}
 	}
 	return res, err
+}
+
+// inputViaResident runs one window or input operation in the resident helper.
+func inputViaResident(ctx context.Context, request []byte) (json.RawMessage, error) {
+	out, err := callResident(ctx, request)
+	if err != nil {
+		return nil, asInputError(err)
+	}
+	return decodeInputHelperOutput(out)
+}
+
+// asInputError words a transport failure shared with capture as an input
+// failure; the other codes already fit.
+func asInputError(err error) error {
+	var rpc *proto.RPCError
+	if errors.As(err, &rpc) && rpc.Code == proto.ErrCaptureFailed {
+		return &proto.RPCError{Code: proto.ErrInputFailed, Message: rpc.Message}
+	}
+	return err
 }
 
 // openScreenPipe connects with anonymous impersonation so a server cannot act

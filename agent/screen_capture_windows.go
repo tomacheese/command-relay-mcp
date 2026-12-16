@@ -28,9 +28,20 @@ const (
 	extendedStartupInfo   = 0x00080000          // EXTENDED_STARTUPINFO_PRESENT
 )
 
-// screenSem allows one capture at a time so concurrent calls cannot pile up
-// helpers.
-var screenSem = make(chan struct{}, 1)
+// desktopSem allows one desktop action (capture or input) at a time so
+// concurrent calls cannot pile up helpers.
+var desktopSem = make(chan struct{}, 1)
+
+// acquireDesktop waits for the gate until ctx ends. Nothing has been done when
+// it fails, which matters for input calls that are never retried.
+func acquireDesktop(ctx context.Context) (release func(), err error) {
+	select {
+	case desktopSem <- struct{}{}:
+		return func() { <-desktopSem }, nil
+	case <-ctx.Done():
+		return nil, &proto.RPCError{Code: proto.ErrTimeout, Message: "another desktop action is still running"}
+	}
+}
 
 // isLocalSystem reports whether the Agent runs as LocalSystem, the only
 // account that may launch a process into another session.
@@ -65,12 +76,11 @@ func ScreenCaptureUnavailableReason() string {
 }
 
 func platformCaptureScreen(ctx context.Context, p screenParams) (proto.ScreenCaptureResult, error) {
-	select {
-	case screenSem <- struct{}{}:
-		defer func() { <-screenSem }()
-	case <-ctx.Done():
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrTimeout, Message: "another screen capture is still running"}
+	release, err := acquireDesktop(ctx)
+	if err != nil {
+		return proto.ScreenCaptureResult{}, err
 	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, screenCaptureTimeout)
 	defer cancel()
 
@@ -95,7 +105,6 @@ func platformCaptureScreen(ctx context.Context, p screenParams) (proto.ScreenCap
 	}
 
 	var res proto.ScreenCaptureResult
-	var err error
 	if stage == screenStageUser {
 		res, err = runScreenHelper(ctx, userToken, p, stage)
 		userToken.Close()
@@ -139,35 +148,77 @@ func systemTokenForSession(session uint32) (windows.Token, error) {
 	return dup, nil
 }
 
-// runScreenHelper starts this executable with token in the token's session,
-// reads the result from its stdout pipe and always waits for the process.
-// Launching must happen in the Agent process itself: a child of the process
-// backend sits in a Job Object, where CreateProcessAsUser is denied.
+// runScreenHelper runs a one-shot capture helper and decodes its result.
 func runScreenHelper(ctx context.Context, token windows.Token, p screenParams, stage string) (proto.ScreenCaptureResult, error) {
+	out, err := runHelperProcess(ctx, token, screenHelperArgs(p, stage), nil, "capture helper")
+	if err != nil {
+		return proto.ScreenCaptureResult{}, err
+	}
+	return decodeScreenHelperOutput(out)
+}
+
+// runHelperProcess starts this executable with token in the token's session,
+// feeds stdin to it when given, reads its stdout and always waits for the
+// process. Launching must happen in the Agent process itself: a child of the
+// process backend sits in a Job Object, where CreateProcessAsUser is denied.
+// name only words the error messages.
+func runHelperProcess(ctx context.Context, token windows.Token, args []string, stdin []byte, name string) ([]byte, error) {
+	fail := func(code, format string, a ...any) error {
+		return &proto.RPCError{Code: code, Message: fmt.Sprintf(format, a...)}
+	}
 	exe, err := os.Executable()
 	if err != nil {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrCaptureFailed, Message: "locate the Agent executable: " + err.Error()}
+		return nil, fail(proto.ErrCaptureFailed, "locate the Agent executable: %v", err)
 	}
 
 	inherit := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}
 	var readEnd, writeEnd windows.Handle
 	if err := windows.CreatePipe(&readEnd, &writeEnd, inherit, 0); err != nil {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrCaptureFailed, Message: "CreatePipe: " + err.Error()}
+		return nil, fail(proto.ErrCaptureFailed, "CreatePipe: %v", err)
 	}
 	if err := windows.SetHandleInformation(readEnd, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
 		windows.CloseHandle(readEnd)
 		windows.CloseHandle(writeEnd)
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrCaptureFailed, Message: "SetHandleInformation: " + err.Error()}
+		return nil, fail(proto.ErrCaptureFailed, "SetHandleInformation: %v", err)
 	}
-	reader := os.NewFile(uintptr(readEnd), "screen-helper-stdout")
+	reader := os.NewFile(uintptr(readEnd), "helper-stdout")
 	defer reader.Close()
 
-	proc, err := startScreenHelper(token, exe, screenHelperArgs(p, stage), writeEnd)
+	// The request travels on stdin, never on the command line, which any
+	// process can read through process_snapshot.
+	var stdinRead, stdinWrite windows.Handle
+	if stdin != nil {
+		if err := windows.CreatePipe(&stdinRead, &stdinWrite, inherit, 0); err != nil {
+			windows.CloseHandle(writeEnd)
+			return nil, fail(proto.ErrCaptureFailed, "CreatePipe: %v", err)
+		}
+		if err := windows.SetHandleInformation(stdinWrite, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+			windows.CloseHandle(stdinRead)
+			windows.CloseHandle(stdinWrite)
+			windows.CloseHandle(writeEnd)
+			return nil, fail(proto.ErrCaptureFailed, "SetHandleInformation: %v", err)
+		}
+	}
+
+	proc, err := startHelperProcess(token, exe, args, stdinRead, writeEnd)
 	windows.CloseHandle(writeEnd)
+	if stdinRead != 0 {
+		windows.CloseHandle(stdinRead)
+	}
 	if err != nil {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrCaptureFailed, Message: err.Error()}
+		if stdinWrite != 0 {
+			windows.CloseHandle(stdinWrite)
+		}
+		return nil, fail(proto.ErrCaptureFailed, "%v", err)
 	}
 	defer windows.CloseHandle(proc)
+	if stdinWrite != 0 {
+		writer := os.NewFile(uintptr(stdinWrite), "helper-stdin")
+		go func() {
+			defer writer.Close()
+			writer.Write(stdin)
+		}()
+	}
 
 	type readResult struct {
 		out []byte
@@ -186,7 +237,7 @@ func runScreenHelper(ctx context.Context, token windows.Token, p screenParams, s
 		windows.WaitForSingleObject(proc, 5000)
 		reader.Close()
 		<-done
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrTimeout, Message: fmt.Sprintf("the capture helper did not finish within %s", screenCaptureTimeout)}
+		return nil, fail(proto.ErrTimeout, "the %s did not finish within %s", name, screenCaptureTimeout)
 	}
 	var r readResult
 	select {
@@ -202,17 +253,17 @@ func runScreenHelper(ctx context.Context, token windows.Token, p screenParams, s
 		}
 	}
 	if r.err != nil {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrCaptureFailed, Message: "read the capture helper output: " + r.err.Error()}
+		return nil, fail(proto.ErrCaptureFailed, "read the %s output: %v", name, r.err)
 	}
 	if len(r.out) > screenHelperMaxOutput {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrCaptureFailed, Message: fmt.Sprintf("the capture helper wrote more than %d bytes", screenHelperMaxOutput)}
+		return nil, fail(proto.ErrCaptureFailed, "the %s wrote more than %d bytes", name, screenHelperMaxOutput)
 	}
 	var exitCode uint32
 	windows.GetExitCodeProcess(proc, &exitCode)
 	if len(r.out) == 0 {
-		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrCaptureFailed, Message: fmt.Sprintf("the capture helper exited with code %d and wrote no output", exitCode)}
+		return nil, fail(proto.ErrCaptureFailed, "the %s exited with code %d and wrote no output", name, exitCode)
 	}
-	return decodeScreenHelperOutput(r.out)
+	return r.out, nil
 }
 
 func deadlineOf(ctx context.Context) time.Time {
@@ -222,9 +273,9 @@ func deadlineOf(ctx context.Context) time.Time {
 	return time.Now().Add(screenCaptureTimeout)
 }
 
-// startScreenHelper runs exe with args as token on winsta0\default. The helper
-// inherits only stdout.
-func startScreenHelper(token windows.Token, exe string, args []string, stdout windows.Handle) (windows.Handle, error) {
+// startHelperProcess runs exe with args as token on winsta0\default. The
+// helper inherits only stdout, and stdin when it is given.
+func startHelperProcess(token windows.Token, exe string, args []string, stdin, stdout windows.Handle) (windows.Handle, error) {
 	cmdline, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{exe}, args...)))
 	if err != nil {
 		return 0, fmt.Errorf("build the helper command line: %w", err)
@@ -247,13 +298,17 @@ func startScreenHelper(token windows.Token, exe string, args []string, stdout wi
 	}
 	defer attrs.Delete()
 	handles := []windows.Handle{stdout}
-	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), unsafe.Sizeof(handles[0])); err != nil {
+	if stdin != 0 {
+		handles = append(handles, stdin)
+	}
+	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0])); err != nil {
 		return 0, fmt.Errorf("restrict inherited handles: %w", err)
 	}
 
 	var si windows.StartupInfoEx
 	si.Cb = uint32(unsafe.Sizeof(si))
 	si.Flags = windows.STARTF_USESTDHANDLES
+	si.StdInput = stdin
 	si.StdOutput = stdout
 	si.Desktop = desktop
 	si.ProcThreadAttributeList = attrs.List()
@@ -273,4 +328,14 @@ func logScreenCapture(stage string, res proto.ScreenCaptureResult, err error, to
 		outcome = "error: " + err.Error()
 	}
 	log.Printf("agent: screen capture stage=%s took=%s %s", stage, took.Round(time.Millisecond), outcome)
+}
+
+// logInputCall logs the operation and its outcome, never its parameters,
+// which can hold typed text.
+func logInputCall(op string, err error, took time.Duration) {
+	outcome := "ok"
+	if err != nil {
+		outcome = "error: " + err.Error()
+	}
+	log.Printf("agent: input op=%s took=%s %s", op, took.Round(time.Millisecond), outcome)
 }

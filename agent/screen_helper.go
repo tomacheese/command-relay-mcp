@@ -39,7 +39,9 @@ var errSecureDesktopActive = errors.New("the secure desktop is active")
 // screenHelperEnvelope is the single JSON document the helper writes.
 type screenHelperEnvelope struct {
 	Result *proto.ScreenCaptureResult `json:"result,omitempty"`
-	Error  *screenHelperError         `json:"error,omitempty"`
+	// Input is the JSON result of a window or input operation.
+	Input json.RawMessage    `json:"input,omitempty"`
+	Error *screenHelperError `json:"error,omitempty"`
 }
 
 type screenHelperError struct {
@@ -118,6 +120,9 @@ func mapScreenHelperError(e screenHelperError) error {
 func screenHelperErrorFor(err error) screenHelperError {
 	var rpc *proto.RPCError
 	if errors.As(err, &rpc) {
+		if inputErrorKinds[rpc.Code] {
+			return screenHelperError{Kind: rpc.Code, Message: rpc.Message}
+		}
 		switch rpc.Code {
 		case proto.ErrInvalidRequest:
 			return screenHelperError{Kind: screenKindInvalidRequest, Message: rpc.Message}

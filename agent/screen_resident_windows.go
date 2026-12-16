@@ -254,14 +254,20 @@ func serveScreenConnection(pipe windows.Handle, capture func(screenParams) (prot
 		return
 	}
 	var env screenHelperEnvelope
-	if p, rpcErr := parseScreenRequest(line); rpcErr != nil {
+	req, rpcErr := parseHelperRequest(line)
+	switch {
+	case rpcErr != nil:
 		e := screenHelperErrorFor(rpcErr)
 		env.Error = &e
-	} else if res, err := runScreenCapture(capture, p, residentCaptureTimeout); err != nil {
-		e := screenHelperErrorFor(err)
-		env.Error = &e
-	} else {
-		env.Result = &res
+	case req.Op != helperOpCapture:
+		env = runResidentInput(req)
+	default:
+		if res, err := runScreenCapture(capture, req.Capture, residentCaptureTimeout); err != nil {
+			e := screenHelperErrorFor(err)
+			env.Error = &e
+		} else {
+			env.Result = &res
+		}
 	}
 	payload, err := json.Marshal(env)
 	if err != nil {
@@ -286,18 +292,19 @@ func serveScreenConnection(pipe windows.Handle, capture func(screenParams) (prot
 	}
 }
 
-// readScreenRequestLine reads up to one newline, or one byte past the limit so
-// parseScreenRequest reports an oversize request. A client that closes without
+// readScreenRequestLine reads up to one newline, or one byte past the largest
+// request any operation accepts so parseHelperRequest reports an oversize
+// request. A client that closes without
 // sending anything is an error with no response.
 func readScreenRequestLine(pipe windows.Handle, budget time.Duration) ([]byte, error) {
 	var line []byte
-	chunk := make([]byte, 256)
+	chunk := make([]byte, 4096)
 	// One budget for the whole line, so a client cannot hold the single pipe by
 	// sending a byte at a time.
 	deadline := time.Now().Add(budget)
-	for len(line) <= screenRequestMaxBytes && !bytes.Contains(line, []byte{'\n'}) {
+	for len(line) <= proto.InputRequestMaxBytes && !bytes.Contains(line, []byte{'\n'}) {
 		var n uint32
-		buf := chunk[:min(len(chunk), screenRequestMaxBytes+1-len(line))]
+		buf := chunk[:min(len(chunk), proto.InputRequestMaxBytes+1-len(line))]
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return nil, fmt.Errorf("no complete request within %s", budget)
@@ -319,16 +326,16 @@ func readScreenRequestLine(pipe windows.Handle, budget time.Duration) ([]byte, e
 	return line, nil
 }
 
-// captureInFlight is set from the start of a capture until it returns, even
-// when its caller gave up on it.
-var captureInFlight atomic.Bool
+// desktopInFlight is set from the start of a desktop action (capture or
+// input) until it returns, even when its caller gave up on it.
+var desktopInFlight atomic.Bool
 
 // runScreenCapture bounds a capture that blocks in system calls. A capture
 // that outlives the timeout keeps its own goroutine and OS thread until it
 // returns, so a new one is refused meanwhile instead of piling up behind a
 // hung call.
 func runScreenCapture(capture func(screenParams) (proto.ScreenCaptureResult, error), p screenParams, timeout time.Duration) (proto.ScreenCaptureResult, error) {
-	if !captureInFlight.CompareAndSwap(false, true) {
+	if !desktopInFlight.CompareAndSwap(false, true) {
 		return proto.ScreenCaptureResult{}, &proto.RPCError{Code: proto.ErrCaptureFailed, Message: "the previous capture is still running"}
 	}
 	type outcome struct {
@@ -338,7 +345,7 @@ func runScreenCapture(capture func(screenParams) (proto.ScreenCaptureResult, err
 	ch := make(chan outcome, 1)
 	go func() {
 		res, err := capture(p)
-		captureInFlight.Store(false)
+		desktopInFlight.Store(false)
 		ch <- outcome{res, err}
 	}()
 	select {
@@ -364,4 +371,38 @@ func writeAll(handle windows.Handle, data []byte, timeout time.Duration) error {
 		return fmt.Errorf("the write did not finish within %s", timeout)
 	}
 	return err
+}
+
+// inputOnDesktop is a seam so tests can serve input operations without a
+// desktop.
+var inputOnDesktop = runInputOnDesktop
+
+// inputHelperGrace is how long past its own deadline the helper waits for an
+// input operation that does not return, still below the Agent's bound.
+const inputHelperGrace = time.Second
+
+// runResidentInput runs one input operation in the resident helper. Unlike a
+// capture it is never abandoned while it may still be typing: it stops itself
+// at its deadline, and the wait here only guards against a hung system call.
+func runResidentInput(req helperRequest) screenHelperEnvelope {
+	if !desktopInFlight.CompareAndSwap(false, true) {
+		return inputEnvelope(nil, inputFailed("the previous desktop action is still running"))
+	}
+	type outcome struct {
+		res any
+		err error
+	}
+	ch := make(chan outcome, 1)
+	deadline := time.Now().Add(proto.InputHelperDeadline)
+	go func() {
+		res, err := inputOnDesktop(req, deadline)
+		desktopInFlight.Store(false)
+		ch <- outcome{res, err}
+	}()
+	select {
+	case o := <-ch:
+		return inputEnvelope(o.res, o.err)
+	case <-time.After(proto.InputHelperDeadline + inputHelperGrace):
+		return inputEnvelope(nil, inputFailed("the input operation did not return within %s", proto.InputHelperDeadline+inputHelperGrace))
+	}
 }

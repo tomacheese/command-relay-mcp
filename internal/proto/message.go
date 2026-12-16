@@ -55,6 +55,10 @@ const (
 	MethodHostOverview      = "host.overview"
 	MethodProcessSnapshot   = "process.snapshot"
 	MethodScreenCapture     = "screen.capture"
+	MethodWindowList        = "window.list"
+	MethodWindowFocus       = "window.focus"
+	MethodKeyboardSend      = "keyboard.send"
+	MethodMouseClick        = "mouse.click"
 
 	MethodNetworkDNSLookup      = "network.dns_lookup"
 	MethodNetworkTCPProbe       = "network.tcp_probe"
@@ -80,6 +84,9 @@ var mutatingMethods = map[string]bool{
 	MethodTmuxSend:         true,
 	MethodTmuxNewSession:   true,
 	MethodTmuxKillSession:  true,
+	MethodWindowFocus:      true,
+	MethodKeyboardSend:     true,
+	MethodMouseClick:       true,
 }
 
 func IsMutatingMethod(method string) bool { return mutatingMethods[method] }
@@ -130,6 +137,26 @@ const (
 	// ErrScreenshotTooLarge is returned by screen.capture when the encoded
 	// image would exceed MaxScreenCaptureBytes.
 	ErrScreenshotTooLarge = "screenshot_too_large"
+	// ErrWindowNotFound is returned by the window and input tools when the
+	// target window does not exist or is not a visible top-level window.
+	ErrWindowNotFound = "window_not_found"
+	// ErrAmbiguousWindow is returned by window.focus when the process/title
+	// filters match more than one window.
+	ErrAmbiguousWindow = "ambiguous_window"
+	// ErrFocusFailed is returned by window.focus when the window did not
+	// become the foreground window.
+	ErrFocusFailed = "focus_failed"
+	// ErrTargetMismatch is returned by keyboard.send and mouse.click when the
+	// foreground window, or the window under the click point, is not the
+	// target. The message says how much was sent before the mismatch.
+	ErrTargetMismatch = "target_mismatch"
+	// ErrTargetElevated is returned by keyboard.send and mouse.click when the
+	// target runs at a higher integrity level than the helper, so Windows
+	// would drop the input silently.
+	ErrTargetElevated = "target_elevated"
+	// ErrInputFailed is returned by the window and input tools for any other
+	// helper or OS failure; the message carries the cause.
+	ErrInputFailed = "input_failed"
 )
 
 // MaxRPCMessageBytes is the maximum size of a single WebSocket message

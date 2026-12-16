@@ -156,7 +156,7 @@ func TestRunScreenCaptureBoundsASlowCaptureAndRefusesAnotherUntilItEnds(t *testi
 			released = true
 			close(release)
 		}
-		for captureInFlight.Load() {
+		for desktopInFlight.Load() {
 			time.Sleep(time.Millisecond)
 		}
 	}

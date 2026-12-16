@@ -20,7 +20,7 @@ func TestPlatformCaptureScreenForAUserAccountNeedsTheResidentHelper(t *testing.T
 	defer func() { screenRunKeyPath, screenRunValue = oldKey, oldValue }()
 	screenRunKeyPath = `Software\CommandRelayMcpTest\NoSuchKey`
 
-	if got, want := ScreenCaptureUnavailableReason(), "the screen capture helper is not registered: reinstall the service with --account user"; got != want {
+	if got, want := ScreenCaptureUnavailableReason(), "the screen and input helper is not registered: reinstall the service with --account user"; got != want {
 		t.Fatalf("reason = %q, want %q", got, want)
 	}
 	useResidentSeams(t, testPipeName())

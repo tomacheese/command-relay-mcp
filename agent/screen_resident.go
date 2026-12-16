@@ -25,7 +25,7 @@ const screenRunValueName = "CommandRelayScreenHelper"
 
 const screenRequestMaxBytes = 1024
 
-const screenHelperNotRegisteredReason = "the screen capture helper is not registered: reinstall the service with --account user"
+const screenHelperNotRegisteredReason = "the screen and input helper is not registered: reinstall the service with --account user"
 
 // screenPipeName is keyed by session so the helper of the console session is
 // the only one the Agent talks to.
