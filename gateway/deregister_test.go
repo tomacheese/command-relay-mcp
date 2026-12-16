@@ -58,6 +58,27 @@ func nextFrameType(ws *websocket.Conn) (string, error) {
 	return f.Type, nil
 }
 
+// registryFilePath returns a registry file path in a directory that is removed
+// at cleanup. Session handlers persist the registry asynchronously, so a write
+// can still be in flight when the test body ends; the removal retries.
+func registryFilePath(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "deregister-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 100; i++ {
+			if os.RemoveAll(dir) == nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Errorf("could not remove %s", dir)
+	})
+	return filepath.Join(dir, "devices.json")
+}
+
 func knownIDs(reg *Registry) []string {
 	var ids []string
 	for _, d := range reg.List() {
@@ -111,7 +132,7 @@ func equalStrings(a, b []string) bool {
 }
 
 func TestDeregister_RemovesDeviceFromRegistryAndFileAndAcks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "devices.json")
+	path := registryFilePath(t)
 	reg, err := NewPersistentRegistry(path)
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +161,7 @@ func TestDeregister_RemovesDeviceFromRegistryAndFileAndAcks(t *testing.T) {
 }
 
 func TestDeregister_MismatchedDeviceIDChangesNothingAndClosesSession(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "devices.json")
+	path := registryFilePath(t)
 	reg, err := NewPersistentRegistry(path)
 	if err != nil {
 		t.Fatal(err)

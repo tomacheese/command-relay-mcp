@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -70,13 +71,14 @@ func TestParseUnitEnv_ReversesRenderUnitEscaping(t *testing.T) {
 }
 
 func TestStateDir(t *testing.T) {
-	if got, want := stateDir("/home/u", ""), "/home/u/.local/state/command-relay-agent"; got != want {
+	home, xdg := filepath.Join(t.TempDir(), "home"), filepath.Join(t.TempDir(), "xdg-state")
+	if got, want := stateDir(home, ""), filepath.Join(home, ".local", "state", "command-relay-agent"); got != want {
 		t.Errorf("default = %q, want %q", got, want)
 	}
-	if got, want := stateDir("/home/u", "/xdg/state"), "/xdg/state/command-relay-agent"; got != want {
+	if got, want := stateDir(home, xdg), filepath.Join(xdg, "command-relay-agent"); got != want {
 		t.Errorf("absolute XDG_STATE_HOME = %q, want %q", got, want)
 	}
-	if got, want := stateDir("/home/u", "relative"), "/home/u/.local/state/command-relay-agent"; got != want {
+	if got, want := stateDir(home, "relative"), filepath.Join(home, ".local", "state", "command-relay-agent"); got != want {
 		t.Errorf("relative XDG_STATE_HOME = %q, want it ignored: %q", got, want)
 	}
 }
@@ -123,8 +125,8 @@ func TestRemoveTree_KeepsTheRunningFile(t *testing.T) {
 }
 
 func TestRemoveTree_ReportsDeletionFailureWithPath(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("directory permission bits do not block deletion here")
 	}
 	dir := filepath.Join(t.TempDir(), "data")
 	writeTree(t, dir, "locked/file")
@@ -212,8 +214,8 @@ func TestRemoveTree_RemovesASymlinkedDirectoryWithoutFollowingIt(t *testing.T) {
 }
 
 func TestRemoveTree_FailureListsOnlyTheFailedEntry(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("directory permission bits do not block deletion here")
 	}
 	dir := filepath.Join(t.TempDir(), "data")
 	writeTree(t, dir, "locked/file")
