@@ -11,8 +11,7 @@ import (
 )
 
 // The real Agent handlers answer unsupported on a non-Windows host; the test
-// proves the whole path (Gateway validation, dispatch, typed error) and that
-// the Agent validates again.
+// proves the whole path (Gateway validation, dispatch, typed error).
 func TestE2E_GUIInputToolsAreUnsupportedOnANonWindowsAgent(t *testing.T) {
 	h := newHarness(t)
 	want := "unsupported: window and input tools are not available on " + runtime.GOOS

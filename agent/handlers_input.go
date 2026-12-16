@@ -10,7 +10,8 @@ import (
 )
 
 // runInput is a seam so tests can replace the OS-specific execution. params
-// is the validated, normalized proto params struct of op.
+// is the proto params struct of op, already validated; the helper normalizes
+// it again.
 var runInput = platformRunInput
 
 // WindowList implements window.list: a read-only list of visible top-level

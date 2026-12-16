@@ -40,7 +40,7 @@ var procFreeConsole = kernel32.NewProc("FreeConsole")
 
 var errResidentAlreadyRunning = errors.New("another screen capture helper owns the pipe")
 
-// RunScreenResident is the entry point of the resident capture helper: args
+// RunScreenResident is the entry point of the resident screen and input helper: args
 // is os.Args[1:], starting with ScreenResidentArg. It returns the process exit
 // code.
 func RunScreenResident(args []string) int {

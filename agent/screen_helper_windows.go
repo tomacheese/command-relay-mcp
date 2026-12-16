@@ -234,9 +234,12 @@ type monitorEntry struct {
 	dpiScale int
 }
 
-func enumerateMonitors() ([]monitorEntry, error) {
-	var found []monitorEntry
-	callback := syscall.NewCallback(func(hmon, hdc, rc, data uintptr) uintptr {
+// monitorMu guards monitorsFound for monitorEnumCallback, which is created once
+// because the Go runtime never frees a syscall.NewCallback slot.
+var (
+	monitorMu           sync.Mutex
+	monitorsFound       []monitorEntry
+	monitorEnumCallback = syscall.NewCallback(func(hmon, hdc, rc, data uintptr) uintptr {
 		info := monitorInfo{Size: uint32(unsafe.Sizeof(monitorInfo{}))}
 		if r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info))); r == 0 {
 			return 1
@@ -246,7 +249,7 @@ func enumerateMonitors() ([]monitorEntry, error) {
 		if hr, _, _ := procGetDpiForMonitor.Call(hmon, 0, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY))); hr == 0 && dpiX != 0 {
 			scale = int(dpiX) * 100 / 96
 		}
-		found = append(found, monitorEntry{
+		monitorsFound = append(monitorsFound, monitorEntry{
 			ScreenMonitor: proto.ScreenMonitor{
 				Primary: info.Flags&monitorInfoPrimary != 0,
 				Left:    int(info.Monitor.Left), Top: int(info.Monitor.Top),
@@ -256,7 +259,16 @@ func enumerateMonitors() ([]monitorEntry, error) {
 		})
 		return 1
 	})
-	if r, _, callErr := procEnumDisplayMonitors.Call(0, 0, callback, 0); r == 0 {
+)
+
+func enumerateMonitors() ([]monitorEntry, error) {
+	monitorMu.Lock()
+	defer monitorMu.Unlock()
+	monitorsFound = nil
+	r, _, callErr := procEnumDisplayMonitors.Call(0, 0, monitorEnumCallback, 0)
+	found := monitorsFound
+	monitorsFound = nil
+	if r == 0 {
 		return nil, fmt.Errorf("EnumDisplayMonitors: %w", callErr)
 	}
 	if len(found) == 0 {

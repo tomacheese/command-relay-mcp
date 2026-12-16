@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -289,27 +290,43 @@ func describeWindow(h windows.HWND, foreground windows.HWND) (proto.Window, bool
 	}, true
 }
 
-// listWindows returns the visible, uncloaked, titled top-level windows of the
-// attached desktop.
-func listWindows() ([]proto.Window, windows.HWND, error) {
-	foreground := windows.GetForegroundWindow()
-	var out []proto.Window
-	seen := 0
-	cb := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
-		seen++
+// listState is the enumeration state shared with enumWindowsCallback. The Go
+// runtime never frees a syscall.NewCallback slot and has only about 2000, so
+// the callback is created once and reads its state from here under listMu.
+var (
+	listMu    sync.Mutex
+	listState struct {
+		foreground windows.HWND
+		out        []proto.Window
+		seen       int
+	}
+	enumWindowsCallback = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		listState.seen++
 		h := windows.HWND(hwnd)
-		if seen > windowListScanCap {
+		if listState.seen > windowListScanCap {
 			return 0
 		}
 		if !windows.IsWindowVisible(h) || isCloaked(h) || windowTitle(h) == "" {
 			return enumWindowsContinue
 		}
-		if w, ok := describeWindow(h, foreground); ok {
-			out = append(out, w)
+		if w, ok := describeWindow(h, listState.foreground); ok {
+			listState.out = append(listState.out, w)
 		}
 		return enumWindowsContinue
 	})
-	if err := windows.EnumWindows(cb, nil); err != nil && seen <= windowListScanCap {
+)
+
+// listWindows returns the visible, uncloaked, titled top-level windows of the
+// attached desktop.
+func listWindows() ([]proto.Window, windows.HWND, error) {
+	listMu.Lock()
+	defer listMu.Unlock()
+	foreground := windows.GetForegroundWindow()
+	listState.foreground, listState.out, listState.seen = foreground, nil, 0
+	err := windows.EnumWindows(enumWindowsCallback, nil)
+	out, seen := listState.out, listState.seen
+	listState.out = nil
+	if err != nil && seen <= windowListScanCap {
 		return nil, 0, fmt.Errorf("EnumWindows: %w", err)
 	}
 	return out, foreground, nil
