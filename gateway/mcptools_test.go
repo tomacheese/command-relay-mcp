@@ -349,7 +349,7 @@ func TestMCPServer_CommandExecCarriesClientContextID(t *testing.T) {
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "command_exec",
-		Arguments: map[string]any{"device_id": "pine", "command": "true", "client_context_id": "ctx-1"},
+		Arguments: map[string]any{"device_id": "pine", "command": "true", "client_context_id": "ctx-1", "kill_on_timeout": false},
 	})
 	if err != nil {
 		t.Fatalf("CallTool: %v", err)

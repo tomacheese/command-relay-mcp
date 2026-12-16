@@ -81,7 +81,7 @@ func TestMCPServer_CommandExecForwardsAsync(t *testing.T) {
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "command_exec",
-		Arguments: map[string]any{"device_id": "pine", "command": "sleep 100", "async": true},
+		Arguments: map[string]any{"device_id": "pine", "command": "sleep 100", "async": true, "kill_on_timeout": false},
 	})
 	if err != nil || res.IsError {
 		t.Fatalf("CallTool err=%v res=%+v", err, res)

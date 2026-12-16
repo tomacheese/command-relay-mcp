@@ -114,7 +114,7 @@ func probeSandbox(b backend.ProcessBackend, timeout time.Duration) (bool, string
 		abandoned bool
 	)
 	terminate := func(h backend.ProcessHandle) {
-		if err := h.Terminate(1000); err != nil {
+		if _, err := h.Terminate(1000); err != nil {
 			log.Printf("agent: terminating the timed-out sandbox probe: %v", err)
 		}
 	}

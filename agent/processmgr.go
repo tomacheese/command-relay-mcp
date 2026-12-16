@@ -213,12 +213,12 @@ func (m *Manager) List() []*ProcessRecord {
 	return out
 }
 
-func (m *Manager) Terminate(id string, graceMs int) error {
+func (m *Manager) Terminate(id string, graceMs int) (alive int, err error) {
 	m.mu.Lock()
 	rec, ok := m.procs[id]
 	m.mu.Unlock()
 	if !ok {
-		return errProcessNotFound
+		return 0, errProcessNotFound
 	}
 	log.Printf("agent: terminating process %s (pid %d)", rec.ID, rec.OSPID)
 	return rec.handle.Terminate(graceMs)
@@ -240,7 +240,7 @@ func (m *Manager) TerminateAll(graceMs int) {
 		wg.Add(1)
 		go func(rec *ProcessRecord) {
 			defer wg.Done()
-			if err := rec.handle.Terminate(graceMs); err != nil {
+			if _, err := rec.handle.Terminate(graceMs); err != nil {
 				log.Printf("agent: process-management failure: shutdown termination of process %s (pid %d) failed: %v", rec.ID, rec.OSPID, err)
 			}
 		}(rec)

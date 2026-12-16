@@ -116,7 +116,7 @@ func TestManager_TerminateEndsProcessGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if err := m.Terminate(rec.ID, 500); err != nil {
+	if _, err := m.Terminate(rec.ID, 500); err != nil {
 		t.Fatalf("Terminate: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

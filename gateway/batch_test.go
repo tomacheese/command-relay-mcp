@@ -405,7 +405,7 @@ func TestBatchCall_CommandExecFanOutRunsOncePerDevice(t *testing.T) {
 	c := e.addDevice("c", echoReply)
 
 	out, res := e.batch(map[string]any{"calls": []any{
-		map[string]any{"tool": "command_exec", "arguments": map[string]any{"command": "true"}, "device_ids": []string{"a", "b"}},
+		map[string]any{"tool": "command_exec", "arguments": map[string]any{"command": "true", "kill_on_timeout": false}, "device_ids": []string{"a", "b"}},
 	}})
 	if res.IsError {
 		t.Fatalf("batch_call returned tool error: %v", errorText(t, res))

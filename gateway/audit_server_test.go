@@ -119,7 +119,7 @@ func TestAudit_CommandExecWritesOneRecord(t *testing.T) {
 	e := newAuditEnv(t)
 	e.addDevice("pine")
 	before := time.Now().UTC().Add(-time.Second)
-	res := e.call("ua-1", "command_exec", map[string]any{"device_id": "pine", "command": "ls -l"})
+	res := e.call("ua-1", "command_exec", map[string]any{"device_id": "pine", "command": "ls -l", "kill_on_timeout": false})
 	if res["isError"] == true {
 		t.Fatalf("command_exec failed: %v", res)
 	}
@@ -139,8 +139,8 @@ func TestAudit_CommandExecWritesOneRecord(t *testing.T) {
 
 func TestAudit_ErrorOutcomesCarryCodes(t *testing.T) {
 	e := newAuditEnv(t)
-	e.call("ua", "command_exec", map[string]any{"device_id": "ghost", "command": "id"})
-	e.call("ua", "command_exec", map[string]any{"device_id": "ghost", "command": 42})
+	e.call("ua", "command_exec", map[string]any{"device_id": "ghost", "command": "id", "kill_on_timeout": false})
+	e.call("ua", "command_exec", map[string]any{"device_id": "ghost", "command": 42, "kill_on_timeout": false})
 	e.call("ua", "no_such_tool", map[string]any{"device_id": "ghost"})
 	recs := e.records()
 	if len(recs) != 3 {
@@ -180,7 +180,7 @@ func TestAudit_FileToolsRecordPathsOnly(t *testing.T) {
 func TestAudit_LongCommandIsTruncated(t *testing.T) {
 	e := newAuditEnv(t)
 	e.addDevice("pine")
-	e.call("ua", "command_exec", map[string]any{"device_id": "pine", "command": strings.Repeat("x", 600)})
+	e.call("ua", "command_exec", map[string]any{"device_id": "pine", "command": strings.Repeat("x", 600), "kill_on_timeout": false})
 	r := e.onlyRecord()
 	if r.Command != strings.Repeat("x", 512) || !r.CommandTruncated {
 		t.Fatalf("command len=%d truncated=%v, want 512 and true", len(r.Command), r.CommandTruncated)
@@ -191,7 +191,7 @@ func TestAudit_NeverRecordsEnvPayloadsOrTypedText(t *testing.T) {
 	e := newAuditEnv(t)
 	e.addDevice("pine")
 	secrets := []string{"ENV-SECRET-NAME", "env-secret-value", "Y29udGVudC1zZWNyZXQ=", "stdin-secret-data", "typed-secret-text", "grep-secret-pattern"}
-	e.call("ua", "command_exec", map[string]any{"device_id": "pine", "command": "true", "env": map[string]string{secrets[0]: secrets[1]}})
+	e.call("ua", "command_exec", map[string]any{"device_id": "pine", "command": "true", "env": map[string]string{secrets[0]: secrets[1]}, "kill_on_timeout": false})
 	e.call("ua", "file_write", map[string]any{"device_id": "pine", "path": "/tmp/s", "content_base64": secrets[2]})
 	e.call("ua", "process_write", map[string]any{"device_id": "pine", "process_id": "p1", "data": secrets[3]})
 	e.call("ua", "tmux_send", map[string]any{"device_id": "pine", "pane_id": "%1", "text": secrets[4]})
@@ -211,7 +211,7 @@ func TestAudit_BatchWritesOneRecordPerExpandedCall(t *testing.T) {
 	e.addDevice("a")
 	e.addDevice("b")
 	res := e.call("ua-batch", "batch_call", map[string]any{"calls": []map[string]any{
-		{"tool": "command_exec", "device_ids": []string{"a", "b"}, "arguments": map[string]any{"command": "uptime"}},
+		{"tool": "command_exec", "device_ids": []string{"a", "b"}, "arguments": map[string]any{"command": "uptime", "kill_on_timeout": false}},
 		{"tool": "no_such_tool"},
 		{"tool": "file_read", "arguments": map[string]any{"device_id": "ghost", "path": "/etc/hostname"}},
 	}})
@@ -294,7 +294,7 @@ func TestAudit_WriteFailureDoesNotChangeTheToolResult(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	res := e.call("ua", "command_exec", map[string]any{"device_id": "pine", "command": "true"})
+	res := e.call("ua", "command_exec", map[string]any{"device_id": "pine", "command": "true", "kill_on_timeout": false})
 	if res["isError"] == true {
 		t.Fatalf("tool call failed because the audit log did: %v", res)
 	}

@@ -35,7 +35,7 @@ func newTestProcessHandlers(t *testing.T) *ProcessHandlers {
 func TestProcessLifecycle_StartReadWriteWaitTerminate(t *testing.T) {
 	h := newTestProcessHandlers(t)
 
-	startParams, _ := json.Marshal(ProcessStartParams{Command: "cat"})
+	startParams, _ := json.Marshal(ProcessStartParams{KillOnTimeout: boolPtr(false), Command: "cat"})
 	startResultAny, rpcErr := h.Start(context.Background(), startParams)
 	if rpcErr != nil {
 		t.Fatalf("Start: %+v", rpcErr)
@@ -92,7 +92,7 @@ func TestProcessStart_RecordsExecutionEndOnExit(t *testing.T) {
 	t.Cleanup(func() { hist.Close() })
 	h := NewProcessHandlers(mgr, nil, hist, "pine")
 
-	startParams, _ := json.Marshal(ProcessStartParams{Command: "true"})
+	startParams, _ := json.Marshal(ProcessStartParams{KillOnTimeout: boolPtr(false), Command: "true"})
 	startResultAny, rpcErr := h.Start(context.Background(), startParams)
 	if rpcErr != nil {
 		t.Fatalf("Start: %+v", rpcErr)
@@ -135,7 +135,8 @@ func TestProcessStart_RecordsClientContextAndSubject(t *testing.T) {
 	h := NewProcessHandlers(mgr, nil, hist, "pine")
 
 	params, _ := json.Marshal(ProcessStartParams{
-		Command: "true", ClientContextID: "sess-xyz", ClientSubject: "user-456",
+		KillOnTimeout: boolPtr(false),
+		Command:       "true", ClientContextID: "sess-xyz", ClientSubject: "user-456",
 	})
 	_, rpcErr := h.Start(context.Background(), params)
 	if rpcErr != nil {
@@ -195,7 +196,7 @@ func TestProcessWrite_LogsProcessManagementFailure(t *testing.T) {
 	defer hist.Close()
 	h := NewProcessHandlers(mgr, nil, hist, "pine")
 
-	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{Command: "cat"}))
+	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{KillOnTimeout: boolPtr(false), Command: "cat"}))
 	if rpcErr != nil {
 		t.Fatalf("Start: %+v", rpcErr)
 	}
@@ -221,7 +222,9 @@ type erroringTerminateHandle struct {
 	backend.ProcessHandle
 }
 
-func (erroringTerminateHandle) Terminate(graceMs int) error { return errors.New("kill failed") }
+func (erroringTerminateHandle) Terminate(graceMs int) (int, error) {
+	return 0, errors.New("kill failed")
+}
 
 type erroringTerminateBackend struct{ inner backend.ProcessBackend }
 
@@ -246,7 +249,7 @@ func TestProcessTerminate_RealFailureLogsAndReturnsInternal(t *testing.T) {
 	defer hist.Close()
 	h := NewProcessHandlers(mgr, nil, hist, "pine")
 
-	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{Command: "cat"}))
+	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{KillOnTimeout: boolPtr(false), Command: "cat"}))
 	if rpcErr != nil {
 		t.Fatalf("Start: %+v", rpcErr)
 	}
@@ -300,7 +303,7 @@ func TestProcessList_ReportsExitedEvenWithUnobservableExitCode(t *testing.T) {
 	defer hist.Close()
 	h := NewProcessHandlers(mgr, nil, hist, "pine")
 
-	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{Command: "true"}))
+	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{KillOnTimeout: boolPtr(false), Command: "true"}))
 	if rpcErr != nil {
 		t.Fatalf("Start: %+v", rpcErr)
 	}
@@ -414,7 +417,7 @@ func TestProcessRead_ClampsMaxBytesToServerCap(t *testing.T) {
 	h := newTestProcessHandlers(t)
 	overBy := 1024
 	cmd := "head -c " + strconv.Itoa(proto.MaxCommandOutputBytes+overBy) + " /dev/zero | tr '\\0' 'a'"
-	startParams, _ := json.Marshal(ProcessStartParams{Command: cmd})
+	startParams, _ := json.Marshal(ProcessStartParams{KillOnTimeout: boolPtr(false), Command: cmd})
 	startResultAny, rpcErr := h.Start(context.Background(), startParams)
 	if rpcErr != nil {
 		t.Fatalf("Start: %+v", rpcErr)
@@ -439,7 +442,7 @@ func TestProcessRead_ClampsMaxBytesToServerCap(t *testing.T) {
 
 func TestProcessWrite_CancelUnblocksFullPipe(t *testing.T) {
 	h := newTestProcessHandlers(t)
-	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{Command: "sleep 60"}))
+	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{KillOnTimeout: boolPtr(false), Command: "sleep 60"}))
 	if rpcErr != nil {
 		t.Fatalf("Start: %+v", rpcErr)
 	}
@@ -471,7 +474,7 @@ func TestProcessWrite_CancelUnblocksFullPipe(t *testing.T) {
 
 func TestProcessWrite_UncancelledContextSucceedsAndKeepsStdinOpen(t *testing.T) {
 	h := newTestProcessHandlers(t)
-	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{Command: "cat"}))
+	startResultAny, rpcErr := h.Start(context.Background(), mustMarshal(t, ProcessStartParams{KillOnTimeout: boolPtr(false), Command: "cat"}))
 	if rpcErr != nil {
 		t.Fatalf("Start: %+v", rpcErr)
 	}

@@ -178,9 +178,12 @@ func (h *windowsHandle) CloseIO() {
 // whatever is left through the job. Unlike SIGTERM, the graceful step only
 // reaches console applications attached to the Agent's console; under the
 // service there is none, so the tree is killed immediately.
-func (h *windowsHandle) Terminate(graceMs int) error {
+func (h *windowsHandle) Terminate(graceMs int) (int, error) {
+	h.mu.Lock()
+	alive := jobProcessCount(h.job)
+	h.mu.Unlock()
 	if h.treeGone() {
-		return h.closeJob()
+		return alive, h.closeJob()
 	}
 	if err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(h.cmd.Process.Pid)); err == nil {
 		deadline := time.Now().Add(time.Duration(graceMs) * time.Millisecond)
@@ -188,7 +191,20 @@ func (h *windowsHandle) Terminate(graceMs int) error {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	return h.killJob()
+	return alive, h.killJob()
+}
+
+// jobProcessCount is the number of processes alive in job: 0 for a closed
+// job handle, -1 when the count cannot be read.
+func jobProcessCount(job windows.Handle) int {
+	if job == 0 {
+		return 0
+	}
+	active, err := activeProcesses(job)
+	if err != nil {
+		return -1
+	}
+	return int(active)
 }
 
 func (h *windowsHandle) treeGone() bool {

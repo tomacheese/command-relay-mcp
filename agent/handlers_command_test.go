@@ -36,7 +36,7 @@ func newTestCommandHandlers(t *testing.T) *CommandHandlers {
 
 func TestCommandExec_CompletesWithinTimeout(t *testing.T) {
 	h := newTestCommandHandlers(t)
-	params, _ := json.Marshal(CommandExecParams{Command: "echo hi", TimeoutMs: 2000})
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false), Command: "echo hi", TimeoutMs: 2000})
 
 	result, rpcErr := h.Exec(context.Background(), params)
 	if rpcErr != nil {
@@ -50,7 +50,7 @@ func TestCommandExec_CompletesWithinTimeout(t *testing.T) {
 
 func TestCommandExec_TimeoutDoesNotKillProcess(t *testing.T) {
 	h := newTestCommandHandlers(t)
-	params, _ := json.Marshal(CommandExecParams{Command: "sleep 0.3; echo done", TimeoutMs: 50})
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false), Command: "sleep 0.3; echo done", TimeoutMs: 50})
 
 	result, rpcErr := h.Exec(context.Background(), params)
 	if rpcErr != nil {
@@ -97,7 +97,7 @@ func TestCommandExec_TimeoutDoesNotKillProcess(t *testing.T) {
 
 func TestCommandExec_RecordsClientContextAndSubject(t *testing.T) {
 	h := newTestCommandHandlers(t)
-	params, _ := json.Marshal(CommandExecParams{
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false),
 		Command: "true", TimeoutMs: 2000,
 		ClientContextID: "sess-abc", ClientSubject: "user-123",
 	})
@@ -219,8 +219,8 @@ func (alwaysSandboxSetupFailedHandle) Stdin() io.WriteCloser { return nil }
 func (alwaysSandboxSetupFailedHandle) Wait() backend.ExitResult {
 	return backend.ExitResult{SandboxSetupFailed: true}
 }
-func (alwaysSandboxSetupFailedHandle) Terminate(graceMs int) error { return nil }
-func (alwaysSandboxSetupFailedHandle) CloseIO()                    {}
+func (alwaysSandboxSetupFailedHandle) Terminate(graceMs int) (int, error) { return 0, nil }
+func (alwaysSandboxSetupFailedHandle) CloseIO()                           {}
 
 // TestCommandRead_MapsStartSetupErrorToSandboxViolation covers a backend
 // (the Windows one) that reports a setup failure from Start itself: the
@@ -266,7 +266,7 @@ func TestCommandExec_LogsProcessManagementFailure(t *testing.T) {
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(os.Stderr)
 
-	params, _ := json.Marshal(CommandExecParams{Command: "true", TimeoutMs: 5000})
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false), Command: "true", TimeoutMs: 5000})
 	_, rpcErr := h.Exec(context.Background(), params)
 	if rpcErr == nil || rpcErr.Code != proto.ErrInternal {
 		t.Fatalf("rpcErr = %+v, want internal_error", rpcErr)
@@ -312,7 +312,7 @@ func TestCommandExec_CapsStdoutAtMaxCommandOutputBytes(t *testing.T) {
 	// /dev/zero piped through tr avoids relying on a specific shell
 	// builtin's own output-size limits.
 	cmd := "head -c " + strconv.Itoa(proto.MaxCommandOutputBytes+overBy) + " /dev/zero | tr '\\0' 'a'"
-	params, _ := json.Marshal(CommandExecParams{Command: cmd, TimeoutMs: 5000})
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false), Command: cmd, TimeoutMs: 5000})
 
 	result, rpcErr := h.Exec(context.Background(), params)
 	if rpcErr != nil {
@@ -344,7 +344,7 @@ func TestCommandExec_FlagsHeadLossFromSmallBuffer(t *testing.T) {
 	h := NewCommandHandlers(mgr, nil, hist, "pine", 5000)
 
 	cmd := "head -c 3072 /dev/zero | tr '\\0' 'a'; head -c 3072 /dev/zero | tr '\\0' 'b' >&2"
-	params, _ := json.Marshal(CommandExecParams{Command: cmd, TimeoutMs: 5000})
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false), Command: cmd, TimeoutMs: 5000})
 	result, rpcErr := h.Exec(context.Background(), params)
 	if rpcErr != nil {
 		t.Fatalf("rpcErr: %+v", rpcErr)
@@ -363,3 +363,5 @@ func TestCommandExec_FlagsHeadLossFromSmallBuffer(t *testing.T) {
 		t.Fatalf("dropped bytes = %d, %d, want %d each", res.StdoutDroppedBytes, res.StderrDroppedBytes, 3072-bufBytes)
 	}
 }
+
+func boolPtr(b bool) *bool { return &b }

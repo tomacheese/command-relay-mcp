@@ -46,7 +46,7 @@ func TestE2E_GracefulShutdownLetsInFlightCommandExecFinish(t *testing.T) {
 	go func() {
 		var res agent.CommandExecResult
 		callToolOn(t, session, "command_exec", map[string]any{
-			"device_id": deviceID, "command": cmdSleepThenEcho(1000, "drained-ok"),
+			"device_id": deviceID, "command": cmdSleepThenEcho(1000, "drained-ok"), "kill_on_timeout": false,
 		}, &res)
 		done <- outcome{res}
 	}()

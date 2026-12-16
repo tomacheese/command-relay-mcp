@@ -38,6 +38,11 @@ type Execution struct {
 	ExitCode        *int
 	ClientContextID string
 	ClientSubject   string
+	// TreeTerminated is set when the Agent ended this execution's process
+	// tree (kill_on_timeout or process_terminate); TerminatedProcesses is
+	// how many processes were alive then, nil when that was unknown.
+	TreeTerminated      bool `json:"tree_terminated,omitempty"`
+	TerminatedProcesses *int `json:"terminated_processes,omitempty"`
 }
 
 const schema = `
@@ -52,7 +57,9 @@ CREATE TABLE IF NOT EXISTS executions (
   ended_at          TEXT,
   exit_code         INTEGER,
   client_context_id TEXT,
-  client_subject    TEXT
+  client_subject    TEXT,
+  tree_terminated      INTEGER,
+  terminated_processes INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_executions_started_at ON executions(started_at);
 CREATE INDEX IF NOT EXISTS idx_executions_process_id ON executions(process_id);
@@ -89,7 +96,48 @@ func OpenHistoryStore(path string) (*HistoryStore, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := addMissingColumns(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &HistoryStore{db: db}, nil
+}
+
+// addMissingColumns upgrades a database created before the termination
+// columns existed; CREATE TABLE IF NOT EXISTS leaves its table untouched.
+func addMissingColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(executions)`)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid         int
+			name, typ   string
+			notNull, pk int
+			dflt        sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, col := range []string{"tree_terminated", "terminated_processes"} {
+		if have[col] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE executions ADD COLUMN ` + col + ` INTEGER`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Retention is the retention passed to StartGC, or zero if StartGC has not run.
@@ -109,6 +157,9 @@ func (s *HistoryStore) RecordStart(ctx context.Context, e ExecutionStart) error 
 		nullIfEmpty(e.ClientContextID), nullIfEmpty(e.ClientSubject),
 	)
 }
+
+// terminationRecordBudget bounds RecordTermination's write and retries.
+const terminationRecordBudget = 2 * time.Second
 
 const (
 	// busyMaxRetries and busyRetryDelay bound the SQLITE_BUSY retry of
@@ -136,6 +187,29 @@ func (s *HistoryStore) RecordEnd(executionID string, endedAt time.Time, exitCode
 	return s.execBusyRetry(context.Background(),
 		`UPDATE executions SET ended_at = ?, exit_code = ? WHERE execution_id = ?`,
 		endedAt.UTC().Format(historyTimeLayout), exitCode, executionID,
+	)
+}
+
+// RecordTermination marks the execution of processID as having had its
+// process tree terminated. alive is the tree size at that moment, 0 meaning
+// nothing was left to terminate (nothing is recorded) and -1 unknown. It
+// updates by process ID rather than by execution ID so it does not depend on
+// whether RecordEnd already ran, and a missing row is not an error.
+func (s *HistoryStore) RecordTermination(processID string, alive int) error {
+	if alive == 0 {
+		return nil
+	}
+	var count any
+	if alive > 0 {
+		count = alive
+	}
+	// Bounded because kill-on-timeout calls this before replying, and a
+	// locked database must not hold that reply for the full busy wait.
+	ctx, cancel := context.WithTimeout(context.Background(), terminationRecordBudget)
+	defer cancel()
+	return s.execBusyRetry(ctx,
+		`UPDATE executions SET tree_terminated = 1, terminated_processes = ? WHERE process_id = ?`,
+		count, processID,
 	)
 }
 
@@ -170,14 +244,14 @@ func (s *HistoryStore) execBusyRetry(ctx context.Context, query string, args ...
 
 func (s *HistoryStore) Get(executionID string) (*Execution, error) {
 	row := s.db.QueryRow(
-		`SELECT execution_id, process_id, device_id, mode, command, cwd, started_at, ended_at, exit_code, client_context_id, client_subject
+		`SELECT execution_id, process_id, device_id, mode, command, cwd, started_at, ended_at, exit_code, client_context_id, client_subject, tree_terminated, terminated_processes
 		 FROM executions WHERE execution_id = ?`, executionID)
 	return scanExecution(row)
 }
 
 func (s *HistoryStore) List(limit int) ([]Execution, error) {
 	rows, err := s.db.Query(
-		`SELECT execution_id, process_id, device_id, mode, command, cwd, started_at, ended_at, exit_code, client_context_id, client_subject
+		`SELECT execution_id, process_id, device_id, mode, command, cwd, started_at, ended_at, exit_code, client_context_id, client_subject, tree_terminated, terminated_processes
 		 FROM executions ORDER BY started_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -205,9 +279,10 @@ func scanExecution(row scanner) (*Execution, error) {
 		startedAt                      string
 		endedAt, clientCtx, clientSubj sql.NullString
 		exitCode                       sql.NullInt64
+		treeTerminated, terminatedProc sql.NullInt64
 	)
 	if err := row.Scan(&e.ExecutionID, &e.ProcessID, &e.DeviceID, &e.Mode, &e.Command, &e.Cwd,
-		&startedAt, &endedAt, &exitCode, &clientCtx, &clientSubj); err != nil {
+		&startedAt, &endedAt, &exitCode, &clientCtx, &clientSubj, &treeTerminated, &terminatedProc); err != nil {
 		return nil, err
 	}
 	t, err := time.Parse(time.RFC3339Nano, startedAt)
@@ -228,6 +303,11 @@ func scanExecution(row scanner) (*Execution, error) {
 	}
 	e.ClientContextID = clientCtx.String
 	e.ClientSubject = clientSubj.String
+	e.TreeTerminated = treeTerminated.Int64 != 0
+	if terminatedProc.Valid {
+		n := int(terminatedProc.Int64)
+		e.TerminatedProcesses = &n
+	}
 	return &e, nil
 }
 

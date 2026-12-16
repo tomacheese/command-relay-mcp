@@ -29,7 +29,7 @@ func newAsyncTestHandlers(t *testing.T) (*CommandHandlers, *HistoryStore) {
 
 func TestCommandExec_AsyncReturnsBeforeProcessExits(t *testing.T) {
 	h, hist := newAsyncTestHandlers(t)
-	params, _ := json.Marshal(CommandExecParams{Command: "echo started; sleep 2; echo done", Async: true})
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false), Command: "echo started; sleep 2; echo done", Async: true})
 
 	begin := time.Now()
 	result, rpcErr := h.Exec(context.Background(), params)
@@ -83,7 +83,7 @@ func TestCommandExec_AsyncReturnsBeforeProcessExits(t *testing.T) {
 func TestCommandExec_AsyncReportsHistoryWriteFailureInsteadOfAnUnresolvableExecutionID(t *testing.T) {
 	h, hist := newAsyncTestHandlers(t)
 	hist.Close() // every history write now fails
-	params, _ := json.Marshal(CommandExecParams{Command: "echo still-runs", Async: true})
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false), Command: "echo still-runs", Async: true})
 
 	result, rpcErr := h.Exec(context.Background(), params)
 	if rpcErr != nil {
@@ -115,7 +115,7 @@ func TestCommandExec_AsyncReportsHistoryWriteFailureInsteadOfAnUnresolvableExecu
 
 func TestCommandExec_SyncResultCarriesExecutionID(t *testing.T) {
 	h, hist := newAsyncTestHandlers(t)
-	params, _ := json.Marshal(CommandExecParams{Command: "echo hi", TimeoutMs: 2000})
+	params, _ := json.Marshal(CommandExecParams{KillOnTimeout: boolPtr(false), Command: "echo hi", TimeoutMs: 2000})
 
 	result, rpcErr := h.Exec(context.Background(), params)
 	if rpcErr != nil {
