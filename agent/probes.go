@@ -87,6 +87,7 @@ func logProbeChanges(prev, next proto.Probes) {
 		{"sudo", prev.Sudo, next.Sudo},
 		{"interactive_session", prev.InteractiveSession, next.InteractiveSession},
 		{"screen_capture_scope", prev.ScreenCaptureScope, next.ScreenCaptureScope},
+		{"elevated_input", prev.ElevatedInput, next.ElevatedInput},
 	} {
 		if c.next == nil || (c.prev != nil && c.prev.Value == c.next.Value && c.prev.Reason == c.next.Reason) {
 			continue

@@ -78,6 +78,9 @@ type WindowFocusParams struct {
 	Window  uint64 `json:"window,omitempty"`
 	Process string `json:"process,omitempty"`
 	Title   string `json:"title,omitempty"`
+	// Elevated sends the request through the optional elevated input component
+	// instead of the Agent's normal helper.
+	Elevated bool `json:"elevated,omitempty"`
 }
 
 // KeyboardStep is either typed text or one key chord; exactly one is set.
@@ -89,6 +92,8 @@ type KeyboardStep struct {
 type KeyboardSendParams struct {
 	Window uint64         `json:"window"`
 	Steps  []KeyboardStep `json:"steps"`
+	// Elevated sends the request through the optional elevated input component.
+	Elevated bool `json:"elevated,omitempty"`
 }
 
 type KeyboardSendResult struct {
@@ -104,6 +109,8 @@ type MouseClickParams struct {
 	Y      int    `json:"y"`
 	Button string `json:"button,omitempty"`
 	Clicks int    `json:"clicks,omitempty"`
+	// Elevated sends the request through the optional elevated input component.
+	Elevated bool `json:"elevated,omitempty"`
 }
 
 type MouseClickResult struct {

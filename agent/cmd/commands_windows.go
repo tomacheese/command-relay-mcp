@@ -101,7 +101,7 @@ func runInstall(args []string) error {
 		return fmt.Errorf("create service: %w", err)
 	}
 	defer s.Close()
-	if err := configureService(s, env); err != nil {
+	if err := configureService(s, winsvc.Name, env); err != nil {
 		if deleteErr := s.Delete(); deleteErr != nil {
 			err = errors.Join(err, fmt.Errorf("remove the half-installed service: %w", deleteErr))
 		}
@@ -161,11 +161,11 @@ func accountLabel(account string) string {
 	return account
 }
 
-// configureService stores the Agent environment in the service's registry
-// key and sets the SCM failure recovery: restart after 5 seconds, also on a
-// non-zero exit code rather than only on a crash.
-func configureService(s *mgr.Service, env []string) error {
-	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+winsvc.Name, registry.SET_VALUE)
+// configureService stores the environment in the registry key of the service
+// called name and sets the SCM failure recovery: restart after 5 seconds, also
+// on a non-zero exit code rather than only on a crash.
+func configureService(s *mgr.Service, name string, env []string) error {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+name, registry.SET_VALUE)
 	if err != nil {
 		return fmt.Errorf("open the service registry key: %w", err)
 	}

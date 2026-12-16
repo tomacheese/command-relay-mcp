@@ -56,6 +56,18 @@ func TestInputHandlersPassNormalizedParams(t *testing.T) {
 			return h.MouseClick(context.Background(), r)
 		},
 			`{"window":42,"x":3,"y":4}`, helperOpMouseClick, proto.MouseClickParams{Window: 42, X: 3, Y: 4, Button: "left", Clicks: 1}},
+		{"focus elevated", func(h *HostHandlers, r json.RawMessage) (any, *proto.RPCError) {
+			return h.WindowFocus(context.Background(), r)
+		},
+			`{"window":42,"elevated":true}`, helperOpWindowFocus, proto.WindowFocusParams{Window: 42, Elevated: true}},
+		{"keyboard elevated", func(h *HostHandlers, r json.RawMessage) (any, *proto.RPCError) {
+			return h.KeyboardSend(context.Background(), r)
+		},
+			`{"window":42,"steps":[{"text":"hi"}],"elevated":true}`, helperOpKeyboardSend, proto.KeyboardSendParams{Window: 42, Steps: []proto.KeyboardStep{{Text: &text}}, Elevated: true}},
+		{"mouse elevated", func(h *HostHandlers, r json.RawMessage) (any, *proto.RPCError) {
+			return h.MouseClick(context.Background(), r)
+		},
+			`{"window":42,"x":3,"y":4,"elevated":true}`, helperOpMouseClick, proto.MouseClickParams{Window: 42, X: 3, Y: 4, Button: "left", Clicks: 1, Elevated: true}},
 	}
 	for _, c := range cases {
 		calls := withRunInput(t, json.RawMessage(`{"ok":true}`), nil)
@@ -83,6 +95,7 @@ func TestInputHandlersRejectInvalidParamsBeforeRunning(t *testing.T) {
 		msg  string
 	}{
 		{"unknown field", func() (any, *proto.RPCError) { return h.WindowList(ctx, json.RawMessage(`{"cmd":"x"}`)) }, `invalid window.list params: json: unknown field "cmd"`},
+		{"window list has no elevated option", func() (any, *proto.RPCError) { return h.WindowList(ctx, json.RawMessage(`{"elevated":true}`)) }, `invalid window.list params: json: unknown field "elevated"`},
 		{"wrong type", func() (any, *proto.RPCError) { return h.MouseClick(ctx, json.RawMessage(`{"window":"abc"}`)) }, `invalid mouse.click params: field "window" has the wrong type`},
 		{"no steps", func() (any, *proto.RPCError) { return h.KeyboardSend(ctx, json.RawMessage(`{"window":1}`)) }, "steps must have 1 to 64 entries, got 0"},
 		{"bad chord", func() (any, *proto.RPCError) {

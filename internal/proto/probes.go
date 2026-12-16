@@ -27,6 +27,12 @@ const (
 	ScopeNormalAndSecure = "normal_and_secure"
 )
 
+// Values of Probes.ElevatedInput.
+const (
+	ElevatedInputAvailable   = "available"
+	ElevatedInputUnavailable = "unavailable"
+)
+
 // ProbeUnknown is a probe value for every probe: the measurement was
 // inconclusive and Reason says why.
 const ProbeUnknown = "unknown"
@@ -44,9 +50,11 @@ type Probe struct {
 type Probes struct {
 	// Sudo is measured on Linux only.
 	Sudo *Probe `json:"sudo,omitempty"`
-	// InteractiveSession and ScreenCaptureScope are measured on Windows only.
+	// InteractiveSession, ScreenCaptureScope and ElevatedInput are measured on
+	// Windows only.
 	InteractiveSession *Probe `json:"interactive_session,omitempty"`
 	ScreenCaptureScope *Probe `json:"screen_capture_scope,omitempty"`
+	ElevatedInput      *Probe `json:"elevated_input,omitempty"`
 }
 
 // ProbeStatusMessage is the frame of TypeProbeStatus.
@@ -57,7 +65,7 @@ type ProbeStatusMessage struct {
 
 // IsEmpty reports whether p carries no probe at all.
 func (p Probes) IsEmpty() bool {
-	return p.Sudo == nil && p.InteractiveSession == nil && p.ScreenCaptureScope == nil
+	return p.Sudo == nil && p.InteractiveSession == nil && p.ScreenCaptureScope == nil && p.ElevatedInput == nil
 }
 
 // Sanitized returns p normalized for storage and output: a value outside the
@@ -69,6 +77,7 @@ func (p Probes) Sanitized() Probes {
 		Sudo:               sanitizeProbe(p.Sudo, SudoAvailable, SudoUnavailable),
 		InteractiveSession: sanitizeProbe(p.InteractiveSession, SessionNone, SessionConsole, SessionLogonScreen, SessionRemote),
 		ScreenCaptureScope: sanitizeProbe(p.ScreenCaptureScope, ScopeNone, ScopeNormal, ScopeSecureOnly, ScopeNormalAndSecure),
+		ElevatedInput:      sanitizeProbe(p.ElevatedInput, ElevatedInputAvailable, ElevatedInputUnavailable),
 	}
 }
 

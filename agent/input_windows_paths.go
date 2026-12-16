@@ -24,7 +24,8 @@ const InputHelperArg = "--input-helper"
 
 // platformRunInput executes one window or input operation on the interactive
 // desktop, through the resident helper for a user-account Agent and through a
-// one-shot helper with the logged-on user's token for LocalSystem.
+// one-shot helper with the logged-on user's token for LocalSystem. A request
+// with elevated set goes to the elevated input service instead.
 func platformRunInput(ctx context.Context, op string, params any) (json.RawMessage, error) {
 	release, err := acquireDesktop(ctx)
 	if err != nil {
@@ -37,13 +38,17 @@ func platformRunInput(ctx context.Context, op string, params any) (json.RawMessa
 
 	request := encodeInputRequest(op, params)
 	started := time.Now()
+	elevated := wantsElevated(params)
 	var res json.RawMessage
-	if isLocalSystem() {
+	switch {
+	case elevated:
+		res, err = inputViaElevated(ctx, request)
+	case isLocalSystem():
 		res, err = runInputHelperAsUser(ctx, request)
-	} else {
+	default:
 		res, err = inputViaResident(ctx, request)
 	}
-	logInputCall(op, err, time.Since(started))
+	logInputCall(op, elevated, err, time.Since(started))
 	return res, err
 }
 

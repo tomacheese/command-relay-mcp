@@ -159,6 +159,9 @@ func mapInputHelperError(e screenHelperError) *proto.RPCError {
 		return &proto.RPCError{Code: e.Kind, Message: e.Message}
 	case e.Kind == screenKindInvalidRequest:
 		return &proto.RPCError{Code: proto.ErrInvalidRequest, Message: e.Message}
+	case e.Kind == proto.ErrElevatedInputUnavailable || e.Kind == proto.ErrNoInteractiveSession:
+		// Only the elevated service answers with these kinds.
+		return &proto.RPCError{Code: e.Kind, Message: e.Message}
 	case e.Kind == screenKindSecureDesktopActive:
 		return &proto.RPCError{Code: proto.ErrSecureDesktopActive, Message: "the secure desktop (lock screen, logon screen, UAC prompt) is active: nothing was sent"}
 	}

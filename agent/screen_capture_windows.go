@@ -332,10 +332,10 @@ func logScreenCapture(stage string, res proto.ScreenCaptureResult, err error, to
 
 // logInputCall logs the operation and its outcome, never its parameters,
 // which can hold typed text.
-func logInputCall(op string, err error, took time.Duration) {
+func logInputCall(op string, elevated bool, err error, took time.Duration) {
 	outcome := "ok"
 	if err != nil {
 		outcome = "error: " + err.Error()
 	}
-	log.Printf("agent: input op=%s took=%s %s", op, took.Round(time.Millisecond), outcome)
+	log.Printf("agent: input op=%s elevated=%t took=%s %s", op, elevated, took.Round(time.Millisecond), outcome)
 }

@@ -12,6 +12,10 @@ import (
 // Name is the service name the Agent installs itself under.
 const Name = "command-relay-agent"
 
+// ElevatedInputName is the service name of the optional elevated input
+// component.
+const ElevatedInputName = "command-relay-elevated-input"
+
 // StateName returns the lowercase name of an SCM service state.
 func StateName(state svc.State) string {
 	switch state {

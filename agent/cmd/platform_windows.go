@@ -32,6 +32,12 @@ func platformMain(args []string) bool {
 			exitWith(runInstall(args[2:]))
 		case "uninstall":
 			exitWith(runUninstall(args[2:]))
+		case "install-elevated-input":
+			exitWith(runInstallElevatedInput(args[2:]))
+		case "uninstall-elevated-input":
+			exitWith(runUninstallElevatedInput(args[2:]))
+		case agent.ElevatedInputServiceArg:
+			exitWith(runElevatedInputService())
 		case "run":
 			return false
 		case "--apply-update":

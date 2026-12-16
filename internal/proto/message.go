@@ -162,6 +162,10 @@ const (
 	// ErrInputFailed is returned by the window and input tools for any other
 	// helper or OS failure; the message carries the cause.
 	ErrInputFailed = "input_failed"
+	// ErrElevatedInputUnavailable is returned with elevated set when the
+	// elevated input component cannot be used. Nothing was sent; the message
+	// names the cause.
+	ErrElevatedInputUnavailable = "elevated_input_unavailable"
 )
 
 // MaxRPCMessageBytes is the maximum size of a single WebSocket message

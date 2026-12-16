@@ -64,6 +64,7 @@ var batchProtoCodes = []string{
 	proto.ErrTargetMismatch,
 	proto.ErrTargetElevated,
 	proto.ErrInputFailed,
+	proto.ErrElevatedInputUnavailable,
 }
 
 // schemaValidationPrefix starts the text of the SDK's input-schema

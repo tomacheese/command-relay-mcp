@@ -33,6 +33,7 @@ var (
 	procGetAncestor           = user32.NewProc("GetAncestor")
 	procSetCursorPos          = user32.NewProc("SetCursorPos")
 	procMapVirtualKeyW        = user32.NewProc("MapVirtualKeyW")
+	procGetUserObjectInfoW    = user32.NewProc("GetUserObjectInformationW")
 )
 
 const (
@@ -52,6 +53,7 @@ const (
 	mouseeventfMiddleDown    = 0x20
 	mouseeventfMiddleUp      = 0x40
 	mapvkVKToVSC             = 0
+	uoiName                  = 2
 	focusPollInterval        = 25 * time.Millisecond
 	focusPollBudget          = 750 * time.Millisecond
 	processQueryLimitedInfo  = windows.PROCESS_QUERY_LIMITED_INFORMATION
@@ -220,20 +222,29 @@ func isMinimized(h windows.HWND) bool {
 	return r != 0
 }
 
-// processName returns the executable base name of pid, or "" when the process
-// cannot be opened.
-func processName(pid uint32) string {
+// processImagePath returns the full executable path of pid.
+func processImagePath(pid uint32) (string, error) {
 	proc, err := windows.OpenProcess(processQueryLimitedInfo, false, pid)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer windows.CloseHandle(proc)
 	buf := make([]uint16, imageNameBufferUnits)
 	size := uint32(len(buf))
 	if err := windows.QueryFullProcessImageName(proc, 0, &buf[0], &size); err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buf[:size]), nil
+}
+
+// processName returns the executable base name of pid, or "" when the process
+// cannot be opened.
+func processName(pid uint32) string {
+	path, err := processImagePath(pid)
+	if err != nil {
 		return ""
 	}
-	return filepath.Base(windows.UTF16ToString(buf[:size]))
+	return filepath.Base(path)
 }
 
 // integrityRID is the mandatory label RID of a process token. A process whose
@@ -482,8 +493,29 @@ func runInputOnDesktop(req helperRequest, deadline time.Time) (any, error) {
 	}
 	var res any
 	err := withInputDesktop(screenStageUser, desktopInputObjects, func() (err error) {
+		name, err := threadDesktopName()
+		if err != nil {
+			return inputFailed("%v", err)
+		}
+		if err := requireDefaultDesktop(name); err != nil {
+			return err
+		}
 		res, err = execInput(req, deadline)
 		return err
 	})
 	return res, err
+}
+
+// threadDesktopName is the name of the desktop attached to the calling thread.
+func threadDesktopName() (string, error) {
+	desktop, _, callErr := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
+	if desktop == 0 {
+		return "", fmt.Errorf("GetThreadDesktop: %w", callErr)
+	}
+	buf := make([]uint16, 256)
+	var needed uint32
+	if r, _, callErr := procGetUserObjectInfoW.Call(desktop, uoiName, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2), uintptr(unsafe.Pointer(&needed))); r == 0 {
+		return "", fmt.Errorf("GetUserObjectInformation(UOI_NAME): %w", callErr)
+	}
+	return windows.UTF16ToString(buf), nil
 }

@@ -25,9 +25,10 @@ var (
 	residentHelperCheck = checkResidentHelper
 )
 
-// CollectProbes measures what a Windows Agent reports: who owns the screen and
-// what screen_capture can capture from here. Both are read-only: the helper
-// check opens the capture pipe and closes it without sending a request.
+// CollectProbes measures what a Windows Agent reports: who owns the screen,
+// what screen_capture can capture from here and whether elevated input can be
+// delivered. All are read-only: the helper checks open a pipe and close it
+// without sending a request.
 func CollectProbes(ctx context.Context) proto.Probes {
 	now := time.Now()
 	console := consoleSessionID()
@@ -54,7 +55,8 @@ func CollectProbes(ctx context.Context) proto.Probes {
 		}
 	}
 	scope := screenScopeProbe(in, now)
-	return proto.Probes{InteractiveSession: &session, ScreenCaptureScope: &scope}
+	elevated := collectElevatedInput(session, console, now)
+	return proto.Probes{InteractiveSession: &session, ScreenCaptureScope: &scope, ElevatedInput: &elevated}
 }
 
 // checkResidentHelper reports whether this account's helper serves the capture
