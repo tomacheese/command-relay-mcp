@@ -341,8 +341,11 @@ func (h *appContainerHandle) CloseIO() {
 // Terminate kills the whole job. There is no graceful step: an AppContainer
 // child has no console shared with the Agent to receive Ctrl+Break on, so
 // graceMs is not used.
-func (h *appContainerHandle) Terminate(graceMs int) error {
-	return h.killJob()
+func (h *appContainerHandle) Terminate(graceMs int) (int, error) {
+	h.mu.Lock()
+	alive := jobProcessCount(h.job)
+	h.mu.Unlock()
+	return alive, h.killJob()
 }
 
 func (h *appContainerHandle) killJob() error {

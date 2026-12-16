@@ -265,6 +265,11 @@ type CommandExecToolParams struct {
 	// so only the client knows which calls belong together.
 	ClientContextID string `json:"client_context_id,omitempty"`
 	Async           bool   `json:"async,omitempty"`
+	// KillOnTimeout is required (see agent.CommandExecParams.KillOnTimeout):
+	// the missing omitempty makes the generated schema list it as required,
+	// and the pointer lets the Agent tell an explicit false from an absent
+	// value.
+	KillOnTimeout *bool `json:"kill_on_timeout"`
 }
 
 // CommandReadToolParams is command_read's input. It is a separate type
@@ -287,7 +292,7 @@ func withClientSubject(req *mcp.CallToolRequest, out agent.CommandExecParams) ag
 }
 
 func (p CommandExecToolParams) toAgentParams(req *mcp.CallToolRequest) agent.CommandExecParams {
-	return withClientSubject(req, agent.CommandExecParams{Command: p.Command, Cwd: p.Cwd, Env: p.Env, TimeoutMs: p.TimeoutMs, ClientContextID: p.ClientContextID, Async: p.Async})
+	return withClientSubject(req, agent.CommandExecParams{Command: p.Command, Cwd: p.Cwd, Env: p.Env, TimeoutMs: p.TimeoutMs, ClientContextID: p.ClientContextID, Async: p.Async, KillOnTimeout: p.KillOnTimeout})
 }
 
 func (p CommandReadToolParams) toAgentParams(req *mcp.CallToolRequest) agent.CommandExecParams {
@@ -296,7 +301,13 @@ func (p CommandReadToolParams) toAgentParams(req *mcp.CallToolRequest) agent.Com
 
 func registerCommandTools(server *mcp.Server, reg *Registry) {
 	mcp.AddTool(server, &mcp.Tool{Name: "command_exec", Description: "Run a shell command with normal Agent privileges. Can change host state. " +
+		"kill_on_timeout is required (true or false; a call without it is rejected with invalid_request). " +
 		"By default the call waits up to timeout_ms for the command to finish. " +
+		"With kill_on_timeout true, when that wait ends by timeout the Agent ends the whole process tree (process group on Linux, Job Object on Windows) before replying, and the result reports tree_terminated and terminated_processes. " +
+		"With false the process keeps running after a timeout and can be followed with process_read, process_wait and execution_get, and ended with process_terminate. " +
+		"Choose true for work that is safe to cut off (reads, queries, one-shot scripts, rerunnable builds). " +
+		"Choose false for work that must be allowed to keep running or finish on its own: executions left running on purpose (for example nohup ... & with a polled log), and executions that would break or be left half-done if forcibly ended, such as writes, updates, migrations, backups and installs. " +
+		"With async:true there is no timeout, so the value has no effect there. A process that leaves the process group on Linux (for example via setsid) is not reached by true. " +
 		"With async:true it returns immediately with process_id and execution_id (timeout_ms is ignored): " +
 		"poll execution_get with include_output:true, passing back next_stdout_offset/next_stderr_offset, " +
 		"until process.output_complete is true. " +
@@ -340,10 +351,12 @@ type ProcessStartToolParams struct {
 	Env      map[string]string `json:"env,omitempty"`
 	// ClientContextID: see CommandExecToolParams.ClientContextID.
 	ClientContextID string `json:"client_context_id,omitempty"`
+	// KillOnTimeout is required; see CommandExecToolParams.KillOnTimeout.
+	KillOnTimeout *bool `json:"kill_on_timeout"`
 }
 
 func processStartParams(req *mcp.CallToolRequest, in ProcessStartToolParams) agent.ProcessStartParams {
-	out := agent.ProcessStartParams{Command: in.Command, Cwd: in.Cwd, Env: in.Env, ClientContextID: in.ClientContextID}
+	out := agent.ProcessStartParams{Command: in.Command, Cwd: in.Cwd, Env: in.Env, ClientContextID: in.ClientContextID, KillOnTimeout: in.KillOnTimeout}
 	if req.Extra != nil && req.Extra.TokenInfo != nil {
 		out.ClientSubject = req.Extra.TokenInfo.UserID
 	}
@@ -377,7 +390,8 @@ type ProcessTerminateToolParams struct {
 }
 
 func registerProcessTools(server *mcp.Server, reg *Registry) {
-	mcp.AddTool(server, &mcp.Tool{Name: "process_start", Description: "Start a long-running process without waiting for it to finish."},
+	mcp.AddTool(server, &mcp.Tool{Name: "process_start", Description: "Start a long-running process without waiting for it to finish. " +
+		"kill_on_timeout is required (true or false; a call without it is rejected with invalid_request). A started process has no timeout, so the value has no effect here; state the intent with the same rule as command_exec: false for work that must keep running or finish on its own, including executions that would break or be left half-done if forcibly ended (writes, updates, migrations, backups), true for work that is safe to cut off. End a started process with process_terminate."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in ProcessStartToolParams) (*mcp.CallToolResult, agent.ProcessStartResult, error) {
 			raw, err := deviceCall(ctx, reg, in.DeviceID, proto.MethodProcessStart, processStartParams(req, in))
 			if err != nil {

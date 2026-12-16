@@ -24,7 +24,28 @@ type CommandExecParams struct {
 	// Async is honored by command.exec only: the call returns right after
 	// the process starts and TimeoutMs does not apply. command.read rejects it.
 	Async bool `json:"async,omitempty"`
+	// KillOnTimeout is required by command.exec (and process.start) and
+	// rejected by command.read. It is a pointer so an absent or null value
+	// can be told apart from false. With true, a synchronous call whose wait
+	// ends by timeout or cancellation ends the whole process tree; with
+	// false the process keeps running. It has no effect on async starts.
+	KillOnTimeout *bool `json:"kill_on_timeout"`
 }
+
+const killOnTimeoutRequiredMessage = "kill_on_timeout is required: send true to end the process tree on timeout, or false to leave it running"
+
+// requireKillOnTimeout is the one place that enforces the required argument
+// for every call that starts an execution.
+func requireKillOnTimeout(p *bool) (bool, *proto.RPCError) {
+	if p == nil {
+		return false, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: killOnTimeoutRequiredMessage}
+	}
+	return *p, nil
+}
+
+// killOnTimeoutGraceMs is how long a graceful stop may take before the tree
+// is killed; the caller's reply waits for it.
+const killOnTimeoutGraceMs = 1000
 
 // CommandExecResult covers both response shapes: timed_out=false and
 // timed_out=true use the same struct.
@@ -50,6 +71,11 @@ type CommandExecResult struct {
 	// the cap was discarded.
 	StdoutTruncated bool `json:"stdout_truncated,omitempty"`
 	StderrTruncated bool `json:"stderr_truncated,omitempty"`
+	// TreeTerminated is set when kill_on_timeout ended the process tree;
+	// TerminatedProcesses is how many processes were alive then, omitted when
+	// the platform could not tell.
+	TreeTerminated      bool `json:"tree_terminated,omitempty"`
+	TerminatedProcesses *int `json:"terminated_processes,omitempty"`
 	// StdoutDroppedBytes/StderrDroppedBytes count only the bytes the ring
 	// buffer evicted, which can no longer be recovered by any later read.
 	StdoutDroppedBytes int64 `json:"stdout_dropped_bytes,omitempty"`
@@ -122,6 +148,10 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: err.Error()}
 	}
+	killOnTimeout, rpcErr := requireKillOnTimeout(p.KillOnTimeout)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
 	timeoutMs := clampTimeoutMs(p.TimeoutMs, h.defaultTimeoutMs)
 
 	rec, err := h.mgr.Start(backend.StartOptions{Command: p.Command, Cwd: p.Cwd, Env: p.Env})
@@ -162,6 +192,16 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 	}
 
 	exitCode, timedOut := rec.Wait(waitCtx)
+	var terminated *int
+	treeTerminated := false
+	if timedOut && killOnTimeout {
+		if alive := h.endTreeOnTimeout(rec); alive != 0 {
+			treeTerminated = true
+			if alive > 0 {
+				terminated = &alive
+			}
+		}
+	}
 	resultExecID, historyError := h.finishSyncHistory(execID, rec, historyErr, timedOut, exitCode)
 
 	stdout, stdoutTruncated, stdoutDropped := readCapturedOutput(rec.Stdout)
@@ -170,11 +210,29 @@ func (h *CommandHandlers) Exec(ctx context.Context, raw json.RawMessage) (any, *
 		ExecutionID: resultExecID, HistoryError: historyError, ProcessID: rec.ID, OSPID: rec.OSPID,
 		Stdout: string(stdout), Stderr: string(stderr),
 		ExitCode: exitCode, TimedOut: timedOut,
+		TreeTerminated: treeTerminated, TerminatedProcesses: terminated,
 		StdoutTruncated:    stdoutTruncated,
 		StderrTruncated:    stderrTruncated,
 		StdoutDroppedBytes: stdoutDropped,
 		StderrDroppedBytes: stderrDropped,
 	}, nil
+}
+
+// endTreeOnTimeout ends the whole process tree of a call that timed out (or
+// was cancelled) and records it. It returns the tree size when termination
+// started: 0 when nothing was left or the termination failed, -1 when the
+// size was unknown.
+func (h *CommandHandlers) endTreeOnTimeout(rec *ProcessRecord) int {
+	alive, err := h.mgr.Terminate(rec.ID, killOnTimeoutGraceMs)
+	if err != nil {
+		log.Printf("agent: process-management failure: ending the tree of timed-out process %s (pid %d) failed: %v", rec.ID, rec.OSPID, err)
+		return 0
+	}
+	log.Printf("agent: process %s (pid %d) tree terminated after timeout, processes alive before: %d", rec.ID, rec.OSPID, alive)
+	if err := h.hist.RecordTermination(rec.ID, alive); err != nil {
+		log.Printf("agent: history RecordTermination failed for process %s: %v", rec.ID, err)
+	}
+	return alive
 }
 
 // endTime is the completion instant to persist for rec: the one recorded
@@ -218,9 +276,10 @@ func (h *CommandHandlers) finishSyncHistory(execID string, rec *ProcessRecord, s
 
 // recordEndEventually completes execID's history row once its process
 // actually finishes, for the timeout case where Exec/Read return to the
-// caller before that happens. A timeout never kills the process, so
-// its real, fully-observable outcome would otherwise sit in
-// execution_get/execution_list as ended_at=NULL forever. That's unlike
+// caller before that happens. A timeout leaves the process running unless
+// kill_on_timeout ended its tree, and either way its real, fully-observable
+// outcome would otherwise sit in execution_get/execution_list as
+// ended_at=NULL forever. That's unlike
 // exit_code=NULL, which is reserved for a genuinely unobservable
 // outcome (e.g. Agent crash) — this exit *was* observed, just not by
 // this call.
@@ -243,6 +302,9 @@ func (h *CommandHandlers) Read(ctx context.Context, raw json.RawMessage) (any, *
 	}
 	if p.Async {
 		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "async is not supported by command.read"}
+	}
+	if p.KillOnTimeout != nil {
+		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: "kill_on_timeout is not supported by command.read"}
 	}
 	if h.sandboxMgr == nil {
 		return nil, &proto.RPCError{Code: proto.ErrUnsupported, Message: "command_read sandbox not available on this Agent"}

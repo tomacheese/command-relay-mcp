@@ -149,7 +149,7 @@ func TestWindowsBackend_TerminateKillsWholeTree(t *testing.T) {
 		t.Fatalf("child %d should be running before Terminate", childPID)
 	}
 
-	if err := h.Terminate(500); err != nil {
+	if _, err := h.Terminate(500); err != nil {
 		t.Fatalf("Terminate: %v", err)
 	}
 	h.Wait()
@@ -181,7 +181,7 @@ func TestWindowsBackend_BackgroundedDescendantSurvivesShellExit(t *testing.T) {
 	if !processExists(childPID) {
 		t.Fatalf("descendant %d should outlive the shell until Terminate", childPID)
 	}
-	if err := h.Terminate(100); err != nil {
+	if _, err := h.Terminate(100); err != nil {
 		t.Fatalf("Terminate: %v", err)
 	}
 	if !waitUntil(t, 5*time.Second, func() bool { return !processExists(childPID) }) {
@@ -197,7 +197,7 @@ func TestWindowsBackend_TerminateAfterExitIsNoop(t *testing.T) {
 	io.Copy(io.Discard, h.Stdout())
 	h.Wait()
 	h.CloseIO()
-	if err := h.Terminate(100); err != nil {
+	if _, err := h.Terminate(100); err != nil {
 		t.Fatalf("Terminate after exit: %v", err)
 	}
 }

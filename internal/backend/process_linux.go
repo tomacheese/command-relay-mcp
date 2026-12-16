@@ -88,10 +88,11 @@ func (h *linuxHandle) CloseIO() {
 	_ = h.stdin.Close()
 }
 
-func (h *linuxHandle) Terminate(graceMs int) error {
+func (h *linuxHandle) Terminate(graceMs int) (int, error) {
 	pgid := h.cmd.Process.Pid
+	alive := countProcessGroup(pgid)
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
-		return err
+		return alive, err
 	}
 	deadline := time.After(time.Duration(graceMs) * time.Millisecond)
 	tick := time.NewTicker(20 * time.Millisecond)
@@ -100,12 +101,12 @@ func (h *linuxHandle) Terminate(graceMs int) error {
 		select {
 		case <-deadline:
 			if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-				return err
+				return alive, err
 			}
-			return nil
+			return alive, nil
 		case <-tick.C:
 			if err := syscall.Kill(-pgid, syscall.Signal(0)); err == syscall.ESRCH {
-				return nil // whole group already gone
+				return alive, nil // whole group already gone
 			}
 		}
 	}

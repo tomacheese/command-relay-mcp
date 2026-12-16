@@ -53,9 +53,12 @@ type ProcessHandle interface {
 	// Wait has returned. A concurrent reader must treat os.ErrClosed as
 	// an expected side effect of this call, not an error.
 	CloseIO()
-	// Terminate ends the whole process group: SIGTERM, wait up to
-	// graceMs, then SIGKILL if still alive.
-	Terminate(graceMs int) error
+	// Terminate ends the whole process tree: SIGTERM to the process
+	// group, wait up to graceMs, then SIGKILL if still alive (Windows
+	// kills the Job Object). alive is the number of processes in the tree
+	// when termination started, or -1 when it cannot be determined; failing
+	// to count never makes Terminate return an error.
+	Terminate(graceMs int) (alive int, err error)
 }
 
 // ProcessBackend starts OS processes. Linux and Windows implementations

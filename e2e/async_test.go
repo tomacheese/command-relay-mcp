@@ -14,9 +14,10 @@ func TestE2E_CommandExecAsyncPollsToCompletion(t *testing.T) {
 	begin := time.Now()
 	var start agent.CommandExecResult
 	h.callTool(t, "command_exec", map[string]any{
-		"device_id": "e2e-device",
-		"command":   "echo first; " + cmdSleepThenEcho(2000, "second"),
-		"async":     true,
+		"device_id":       "e2e-device",
+		"command":         "echo first; " + cmdSleepThenEcho(2000, "second"),
+		"async":           true,
+		"kill_on_timeout": false,
 	}, &start)
 	if elapsed := time.Since(begin); elapsed > time.Second {
 		t.Fatalf("async command_exec took %v, want it to return well before the 2s sleep ends", elapsed)

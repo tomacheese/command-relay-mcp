@@ -40,14 +40,21 @@ func TestLinuxBackend_TerminateKillsProcessGroup(t *testing.T) {
 	go func() { done <- h.Wait() }()
 
 	time.Sleep(200 * time.Millisecond)
-	if err := h.Terminate(500); err != nil {
+	alive, err := h.Terminate(500)
+	if err != nil {
 		t.Fatalf("Terminate: %v", err)
+	}
+	if alive < 2 {
+		t.Fatalf("Terminate reported %d processes in the tree, want at least the shell and its sleep child", alive)
 	}
 
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("process did not exit after Terminate")
+	}
+	if n := countProcessGroup(h.OSPID()); n != 0 {
+		t.Fatalf("%d processes of the group are still alive after Terminate", n)
 	}
 }
 

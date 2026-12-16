@@ -17,6 +17,9 @@ type ProcessStartParams struct {
 	Env             map[string]string `json:"env,omitempty"`
 	ClientContextID string            `json:"client_context_id,omitempty"`
 	ClientSubject   string            `json:"client_subject,omitempty"`
+	// KillOnTimeout is required for uniformity with command.exec; a started
+	// process has no timeout, so the value has no runtime effect here.
+	KillOnTimeout *bool `json:"kill_on_timeout"`
 }
 
 type ProcessStartResult struct {
@@ -69,6 +72,11 @@ type ProcessTerminateParams struct {
 
 type ProcessTerminateResult struct {
 	Terminated bool `json:"terminated"`
+	// TreeTerminated is set when the tree still had processes (or its size
+	// was unknown) when termination started; TerminatedProcesses is that
+	// size, omitted when unknown.
+	TreeTerminated      bool `json:"tree_terminated,omitempty"`
+	TerminatedProcesses *int `json:"terminated_processes,omitempty"`
 }
 
 type ProcessSummary struct {
@@ -132,6 +140,9 @@ func (h *ProcessHandlers) Start(ctx context.Context, raw json.RawMessage) (any, 
 	var p ProcessStartParams
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &proto.RPCError{Code: proto.ErrInvalidRequest, Message: err.Error()}
+	}
+	if _, rpcErr := requireKillOnTimeout(p.KillOnTimeout); rpcErr != nil {
+		return nil, rpcErr
 	}
 	rec, err := h.mgr.Start(backend.StartOptions{Command: p.Command, Cwd: p.Cwd, Env: p.Env})
 	if err != nil {
@@ -256,14 +267,22 @@ func (h *ProcessHandlers) Terminate(ctx context.Context, raw json.RawMessage) (a
 	if !ok {
 		return nil, notFound("process_id not found: " + p.ProcessID)
 	}
-	if err := mgr.Terminate(p.ProcessID, graceMs); err != nil {
+	alive, err := mgr.Terminate(p.ProcessID, graceMs)
+	if err != nil {
 		if errors.Is(err, errProcessNotFound) {
 			return nil, notFound(err.Error())
 		}
 		log.Printf("agent: process-management failure: terminating process %s failed: %v", p.ProcessID, err)
 		return nil, &proto.RPCError{Code: proto.ErrInternal, Message: err.Error()}
 	}
-	return ProcessTerminateResult{Terminated: true}, nil
+	if err := h.hist.RecordTermination(p.ProcessID, alive); err != nil {
+		log.Printf("agent: history RecordTermination failed for process %s: %v", p.ProcessID, err)
+	}
+	result := ProcessTerminateResult{Terminated: true, TreeTerminated: alive != 0}
+	if alive > 0 {
+		result.TerminatedProcesses = &alive
+	}
+	return result, nil
 }
 
 // List implements process.list, across every Manager this Agent runs

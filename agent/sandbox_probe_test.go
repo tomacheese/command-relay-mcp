@@ -32,13 +32,13 @@ type fixedResultHandle struct {
 	stderr string
 }
 
-func (fixedResultHandle) OSPID() int                  { return 0 }
-func (fixedResultHandle) Stdout() io.Reader           { return strings.NewReader("") }
-func (h fixedResultHandle) Stderr() io.Reader         { return strings.NewReader(h.stderr) }
-func (fixedResultHandle) Stdin() io.WriteCloser       { return nil }
-func (h fixedResultHandle) Wait() backend.ExitResult  { return h.result }
-func (fixedResultHandle) CloseIO()                    {}
-func (fixedResultHandle) Terminate(graceMs int) error { return nil }
+func (fixedResultHandle) OSPID() int                         { return 0 }
+func (fixedResultHandle) Stdout() io.Reader                  { return strings.NewReader("") }
+func (h fixedResultHandle) Stderr() io.Reader                { return strings.NewReader(h.stderr) }
+func (fixedResultHandle) Stdin() io.WriteCloser              { return nil }
+func (h fixedResultHandle) Wait() backend.ExitResult         { return h.result }
+func (fixedResultHandle) CloseIO()                           {}
+func (fixedResultHandle) Terminate(graceMs int) (int, error) { return 0, nil }
 
 type commandedBackend struct {
 	fixedResultBackend
@@ -106,11 +106,11 @@ func (h *blockingHandle) Wait() backend.ExitResult {
 	return backend.ExitResult{ExitCode: -1}
 }
 
-func (h *blockingHandle) Terminate(int) error {
+func (h *blockingHandle) Terminate(int) (int, error) {
 	if h.terminate.Add(1) == 1 {
 		close(h.release)
 	}
-	return nil
+	return 0, nil
 }
 
 type blockingBackend struct {

@@ -16,11 +16,26 @@ type syncCall func(*CommandHandlers, json.RawMessage) (any, *proto.RPCError)
 
 var syncCalls = map[string]syncCall{
 	"exec": func(h *CommandHandlers, p json.RawMessage) (any, *proto.RPCError) {
-		return h.Exec(context.Background(), p)
+		return h.Exec(context.Background(), withKillOnTimeoutFalse(p))
 	},
 	"read": func(h *CommandHandlers, p json.RawMessage) (any, *proto.RPCError) {
 		return h.Read(context.Background(), p)
 	},
+}
+
+// withKillOnTimeoutFalse adds the argument command.exec requires and
+// command.read rejects, so one params value can drive both modes.
+func withKillOnTimeoutFalse(p json.RawMessage) json.RawMessage {
+	var m map[string]any
+	if err := json.Unmarshal(p, &m); err != nil {
+		panic(err)
+	}
+	m["kill_on_timeout"] = false
+	out, err := json.Marshal(m)
+	if err != nil {
+		panic(err)
+	}
+	return out
 }
 
 // newTestSyncHandlers returns handlers whose command.read uses the plain
@@ -115,7 +130,7 @@ func TestSyncCommand_RecordStartBoundedByTimeoutBudget(t *testing.T) {
 				t.Fatalf("rpcErr: %+v", rpcErr)
 			}
 			res := result.(CommandExecResult)
-			t.Cleanup(func() { h.mgr.Terminate(res.ProcessID, 100) })
+			t.Cleanup(func() { _, _ = h.mgr.Terminate(res.ProcessID, 100) })
 
 			if elapsed > timeoutMs*time.Millisecond+time.Second {
 				t.Fatalf("call took %v, want within timeout_ms + 1s", elapsed)

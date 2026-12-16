@@ -272,7 +272,7 @@ func TestE2E_CommandExecRunsRealShellCommand(t *testing.T) {
 	h := newHarness(t)
 
 	var res agent.CommandExecResult
-	h.callTool(t, "command_exec", map[string]any{"device_id": "e2e-device", "command": "echo mcp-e2e-ok"}, &res)
+	h.callTool(t, "command_exec", map[string]any{"device_id": "e2e-device", "command": "echo mcp-e2e-ok", "kill_on_timeout": false}, &res)
 	if res.TimedOut || res.ExitCode == nil || *res.ExitCode != 0 {
 		t.Fatalf("res = %+v", res)
 	}
@@ -290,7 +290,7 @@ func TestE2E_ExecutionHistoryPersistsAndIsQueryableOverMCP(t *testing.T) {
 	h := newHarness(t)
 
 	var execRes agent.CommandExecResult
-	h.callTool(t, "command_exec", map[string]any{"device_id": "e2e-device", "command": "echo history-check"}, &execRes)
+	h.callTool(t, "command_exec", map[string]any{"device_id": "e2e-device", "command": "echo history-check", "kill_on_timeout": false}, &execRes)
 	if execRes.ExitCode == nil || *execRes.ExitCode != 0 {
 		t.Fatalf("execRes = %+v", execRes)
 	}
@@ -324,7 +324,7 @@ func TestE2E_CommandExecTimeoutContinuesAndIsTrackable(t *testing.T) {
 	var res agent.CommandExecResult
 	h.callTool(t, "command_exec", map[string]any{
 		"device_id": "e2e-device", "command": cmdSleepThenEcho(300, "done-after-timeout"),
-		"timeout_ms": 50,
+		"timeout_ms": 50, "kill_on_timeout": false,
 	}, &res)
 	if !res.TimedOut || res.ExitCode != nil {
 		t.Fatalf("expected a timeout with no exit code yet, got res = %+v", res)
@@ -358,7 +358,7 @@ func TestE2E_ProcessLifecycleOverRealOSProcess(t *testing.T) {
 	h := newHarness(t)
 
 	var started agent.ProcessStartResult
-	h.callTool(t, "process_start", map[string]any{"device_id": "e2e-device", "command": cmdThreeLines()}, &started)
+	h.callTool(t, "process_start", map[string]any{"device_id": "e2e-device", "command": cmdThreeLines(), "kill_on_timeout": false}, &started)
 	if started.ProcessID == "" || started.OSPID == 0 {
 		t.Fatalf("started = %+v", started)
 	}
@@ -405,7 +405,7 @@ func TestE2E_ProcessTerminateKillsRealProcessTree(t *testing.T) {
 	h := newHarness(t)
 
 	var started agent.ProcessStartResult
-	h.callTool(t, "process_start", map[string]any{"device_id": "e2e-device", "command": cmdSleep(30)}, &started)
+	h.callTool(t, "process_start", map[string]any{"device_id": "e2e-device", "command": cmdSleep(30), "kill_on_timeout": false}, &started)
 
 	var termRes agent.ProcessTerminateResult
 	h.callTool(t, "process_terminate", map[string]any{"device_id": "e2e-device", "process_id": started.ProcessID, "grace_ms": 500}, &termRes)
@@ -493,7 +493,7 @@ func TestE2E_ProcessSurvivesGatewayRestart(t *testing.T) {
 
 	session1 := mcpSession(t, "http://"+gw.addr+"/mcp")
 	var started agent.ProcessStartResult
-	callToolOn(t, session1, "process_start", map[string]any{"device_id": deviceID, "command": cmdSleepThenEcho(2000, "survived-restart")}, &started)
+	callToolOn(t, session1, "process_start", map[string]any{"device_id": deviceID, "command": cmdSleepThenEcho(2000, "survived-restart"), "kill_on_timeout": false}, &started)
 	if started.ProcessID == "" || started.OSPID == 0 {
 		t.Fatalf("started = %+v", started)
 	}
@@ -563,7 +563,7 @@ func TestE2E_AgentGracefulShutdownTerminatesProcessTree(t *testing.T) {
 
 	session := mcpSession(t, "http://"+gw.addr+"/mcp")
 	var started agent.ProcessStartResult
-	callToolOn(t, session, "process_start", map[string]any{"device_id": deviceID, "command": cmdSleep(30)}, &started)
+	callToolOn(t, session, "process_start", map[string]any{"device_id": deviceID, "command": cmdSleep(30), "kill_on_timeout": false}, &started)
 	if started.OSPID == 0 {
 		t.Fatalf("started = %+v", started)
 	}
