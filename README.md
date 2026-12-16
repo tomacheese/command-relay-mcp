@@ -375,18 +375,20 @@ The Agent runs on Linux (amd64, arm64) and Windows (amd64). Sandboxed `command_r
 
 #### Linux
 
-Download the `command-relay-agent` binary for your architecture from the [Releases](../../releases) page, then run it as a **user** `systemd` service using [`deploy/systemd/command-relay-agent.service`](deploy/systemd/command-relay-agent.service) — the sandbox creates its own unprivileged user/network namespaces at runtime, so no elevated systemd identity (`DynamicUser`, root) is needed:
+Download the `command-relay-agent` binary for your architecture from the [Releases](../../releases) page, set the Agent settings in the environment, and install it as a **user** `systemd` service — the sandbox creates its own unprivileged user/network namespaces at runtime, so no elevated systemd identity (`DynamicUser`, root) is needed:
 
 ```bash
-sudo cp command-relay-agent /usr/local/bin/
-mkdir -p ~/.config/systemd/user
-cp deploy/systemd/command-relay-agent.service ~/.config/systemd/user/
-systemctl --user edit command-relay-agent  # set DEVICE_ID / DEVICE_SECRET / GATEWAY_URL
-loginctl enable-linger "$USER"              # keep it running after logout
-systemctl --user enable --now command-relay-agent
+export DEVICE_ID=my-host
+export DEVICE_SECRET=secret
+export GATEWAY_URL=wss://gateway.example.com/agent/ws
+./command-relay-agent install
 ```
 
-Auto-update is enabled by default (set `AUTO_UPDATE_ENABLED=false` to disable it). `AUTO_UPDATE_ENABLED` ignores letter case and surrounding whitespace and accepts `true`/`false`, `1`/`0`, `t`/`f`, `yes`/`no`, `y`/`n`, `on`/`off` and `enabled`/`disabled`; any other value is logged as invalid and disables auto-update. When it runs, the Agent replaces its own running binary file with the new one. If the binary lives in a root-owned path that the unprivileged user cannot write to, such as the `sudo cp ... /usr/local/bin/` above, the replacement fails, is only logged, and auto-update does not work. To use auto-update, place the binary somewhere the user running the Agent can write (for example `~/.local/bin/command-relay-agent`) and override `ExecStart` to that path with `systemctl --user edit`. A failed replacement is visible from the Gateway as `update.state: "failed"` with the error in `update.last_error` (see [Auto-update status](#auto-update-status)).
+`install` copies the binary to `~/.local/bin/command-relay-agent`, writes `~/.config/systemd/user/command-relay-agent.service` (mode 0600, because it holds `DEVICE_SECRET`; `$XDG_CONFIG_HOME` is honoured), runs `systemctl --user daemon-reload` and `enable --now`. `DEVICE_ID`, `DEVICE_SECRET` and `GATEWAY_URL` are required; the other variables listed in [AGENTS.md](AGENTS.md) are copied when set. The unit is rendered from [`deploy/systemd/command-relay-agent.service`](deploy/systemd/command-relay-agent.service), which is embedded in the binary, so only its `Environment=` lines differ from the shipped file. Other subcommands: `uninstall` (stops and disables the unit and removes the unit file; the binary and the state directory `~/.local/state/command-relay-agent` stay), `start`, `stop` and `status` (prints the unit's active state; exits non-zero only when the unit is not installed). `install` fails when the unit already exists; run `uninstall` first. Run them from a login session so `systemctl --user` can reach your user manager. To keep the Agent running after you log out, enable lingering once: `loginctl enable-linger "$USER"` (`install` prints a reminder when it is off).
+
+Auto-update is enabled by default (set `AUTO_UPDATE_ENABLED=false` to disable it). `AUTO_UPDATE_ENABLED` ignores letter case and surrounding whitespace and accepts `true`/`false`, `1`/`0`, `t`/`f`, `yes`/`no`, `y`/`n`, `on`/`off` and `enabled`/`disabled`; any other value is logged as invalid and disables auto-update. The Agent replaces its own running binary file with the new one, so the binary must live somewhere the user running the Agent can write; the `~/.local/bin` location `install` uses satisfies that. A failed replacement is visible from the Gateway as `update.state: "failed"` with the error in `update.last_error` (see [Auto-update status](#auto-update-status)).
+
+**Existing manual installs** (binary in `/usr/local/bin`, unit copied by hand): `install` refuses to run while the old unit exists. Run `./command-relay-agent uninstall` (it removes only the unit file), delete the drop-in directory `~/.config/systemd/user/command-relay-agent.service.d` if you used `systemctl --user edit` (it would override the new unit and holds the old secret), then run `install`. The state directory is reused, so the history stays. The old `/usr/local/bin/command-relay-agent` is no longer used and can be deleted.
 
 #### Windows
 

@@ -19,6 +19,10 @@
 #
 # PrivateTmp is deliberately NOT set (#19): it breaks command_read's
 # sandbox userns creation under kernel.apparmor_restrict_unprivileged_userns=1.
+# `command-relay-agent install` renders this file (only the Environment= lines
+# are replaced by the settings in the installer's environment) and installs the
+# binary at ~/.local/bin/command-relay-agent: a path the Agent's user can write,
+# which auto-update needs to replace the running binary.
 [Unit]
 Description=Remote Commander Agent
 After=network-online.target
@@ -26,7 +30,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/command-relay-agent
+ExecStart=%h/.local/bin/command-relay-agent
 Restart=on-failure
 RestartSec=5
 KillMode=control-group
