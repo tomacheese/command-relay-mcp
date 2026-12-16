@@ -77,8 +77,11 @@ func TestBuildCapabilitiesToolsLinuxWithEverything(t *testing.T) {
 	all := append(append(append([]string{"command_read", "systemd_status", "systemd_units", "systemd_timers", "journal_query", "device_update_check"}, gitTools...), dockerTools...), tmuxTools...)
 	wantTools(t, caps.Tools, all, proto.ToolSupport{Supported: true})
 	wantTools(t, caps.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "screen_capture is not available on linux"})
-	if len(caps.Tools) != len(all)+1 {
-		t.Fatalf("Tools has %d entries, want %d (every tool plus the unsupported screen_capture): %+v", len(caps.Tools), len(all)+1, caps.Tools)
+	for _, name := range guiInputTools {
+		wantTools(t, caps.Tools, []string{name}, proto.ToolSupport{Reason: name + " is not available on linux"})
+	}
+	if want := len(all) + 1 + len(guiInputTools); len(caps.Tools) != want {
+		t.Fatalf("Tools has %d entries, want %d (every tool plus the unsupported screen and input tools): %+v", len(caps.Tools), want, caps.Tools)
 	}
 }
 
@@ -104,6 +107,7 @@ func TestBuildCapabilitiesScreenCapture(t *testing.T) {
 	screenCaptureLocalSystem = func() bool { return true }
 	system := buildCapabilities("windows", true, "", "", stubLookPath())
 	wantTools(t, system.Tools, []string{"screen_capture"}, proto.ToolSupport{Supported: true})
+	wantTools(t, system.Tools, guiInputTools, proto.ToolSupport{Supported: true, Reason: guiInputSecureDesktopLimit})
 
 	screenCaptureLocalSystem = func() bool { return false }
 	registered := buildCapabilities("windows", true, "", "", stubLookPath())
@@ -111,12 +115,14 @@ func TestBuildCapabilitiesScreenCapture(t *testing.T) {
 		Supported: true,
 		Reason:    "normal desktop only: the secure desktop (lock screen, logon screen, UAC) is not captured when the Agent runs as a user account",
 	})
+	wantTools(t, registered.Tools, guiInputTools, proto.ToolSupport{Supported: true, Reason: "refused with a typed error while the secure desktop (lock screen, logon screen, UAC) is active; nothing is sent"})
 
 	screenCaptureUnavailableReason = func() string {
-		return "the screen capture helper is not registered: reinstall the service with --account user"
+		return "the screen and input helper is not registered: reinstall the service with --account user"
 	}
 	unregistered := buildCapabilities("windows", true, "", "", stubLookPath())
-	wantTools(t, unregistered.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "the screen capture helper is not registered: reinstall the service with --account user"})
+	wantTools(t, unregistered.Tools, []string{"screen_capture"}, proto.ToolSupport{Reason: "the screen and input helper is not registered: reinstall the service with --account user"})
+	wantTools(t, unregistered.Tools, guiInputTools, proto.ToolSupport{Reason: "the screen and input helper is not registered: reinstall the service with --account user"})
 }
 
 func TestBuildCapabilitiesSystemdUnitsFollowsServiceEnumeration(t *testing.T) {

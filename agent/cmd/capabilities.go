@@ -18,6 +18,12 @@ var screenCaptureLocalSystem = agent.ScreenCaptureIsLocalSystem
 // Windows account that may not enumerate services on any host.
 var serviceEnumerationUnavailableReason = agent.ServiceEnumerationUnavailableReason
 
+// guiInputTools are the window and input tools. They share the screen helper,
+// so their support follows the screen_capture facts.
+var guiInputTools = []string{"window_list", "window_focus", "keyboard_send", "mouse_click"}
+
+const guiInputSecureDesktopLimit = "refused with a typed error while the secure desktop (lock screen, logon screen, UAC) is active; nothing is sent"
+
 const screenCaptureUserAccountLimit = "normal desktop only: the secure desktop (lock screen, logon screen, UAC) is not captured when the Agent runs as a user account"
 
 // detectDockerTmux looks docker and tmux up on PATH because the read-only
@@ -98,14 +104,18 @@ func buildToolSupport(goos string, sandboxSupported bool, sandboxReason, updateD
 	if windows {
 		switch reason := screenCaptureUnavailableReason(); {
 		case reason != "":
-			set(proto.ToolSupport{Reason: reason}, "screen_capture")
+			set(proto.ToolSupport{Reason: reason}, append([]string{"screen_capture"}, guiInputTools...)...)
 		case screenCaptureLocalSystem():
 			set(proto.ToolSupport{Supported: true}, "screen_capture")
+			set(proto.ToolSupport{Supported: true, Reason: guiInputSecureDesktopLimit}, guiInputTools...)
 		default:
 			set(proto.ToolSupport{Supported: true, Reason: screenCaptureUserAccountLimit}, "screen_capture")
+			set(proto.ToolSupport{Supported: true, Reason: guiInputSecureDesktopLimit}, guiInputTools...)
 		}
 	} else {
-		set(proto.ToolSupport{Reason: "screen_capture is not available on " + goos}, "screen_capture")
+		for _, name := range append([]string{"screen_capture"}, guiInputTools...) {
+			set(proto.ToolSupport{Reason: name + " is not available on " + goos}, name)
+		}
 	}
 
 	if updateDisabledReason == "" {

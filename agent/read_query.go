@@ -282,12 +282,20 @@ func systemdScopeFlag(scope string) string {
 // decodeStrict rejects unknown fields and trailing data so a caller cannot
 // smuggle an extra selector past the typed parameters.
 func decodeStrict(raw json.RawMessage, v any) bool {
+	return decodeStrictErr(raw, v) == nil
+}
+
+// decodeStrictErr is decodeStrict with the reason.
+func decodeStrictErr(raw []byte, v any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(v); err != nil {
-		return false
+		return err
 	}
-	return decoder.Decode(&struct{}{}) == io.EOF
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("unexpected data after the JSON document")
+	}
+	return nil
 }
 
 func isGitHubReadQuery(operation string) bool {

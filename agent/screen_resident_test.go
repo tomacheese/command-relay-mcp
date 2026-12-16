@@ -177,7 +177,7 @@ func TestSameExecutableIgnoresCase(t *testing.T) {
 
 func TestScreenCaptureReason(t *testing.T) {
 	exe := `C:\Program Files\Command Relay\command-relay-agent.exe`
-	const notRegistered = "the screen capture helper is not registered: reinstall the service with --account user"
+	const notRegistered = "the screen and input helper is not registered: reinstall the service with --account user"
 	cases := []struct {
 		name        string
 		localSystem bool

@@ -45,9 +45,12 @@ var (
 const (
 	dpiAwarenessPerMonitorV2 = ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
 	desktopReadWriteObjects  = 0x0001 | 0x0080
-	monitorInfoPrimary       = 1
-	srcCopy                  = 0x00CC0020
-	captureBlt               = 0x40000000
+	// desktopInputObjects adds DESKTOP_JOURNALPLAYBACK, which SendInput needs:
+	// without it the call fails with access denied.
+	desktopInputObjects = desktopReadWriteObjects | 0x0020
+	monitorInfoPrimary  = 1
+	srcCopy             = 0x00CC0020
+	captureBlt          = 0x40000000
 	// screenHelperDeadline ends an orphaned helper if the Agent that
 	// launched it died before reading the result.
 	screenHelperDeadline = 25 * time.Second
@@ -132,22 +135,39 @@ func captureScreenStage(p screenParams, stage string) (proto.ScreenCaptureResult
 	if err := setDpiAwareness(); err != nil {
 		return proto.ScreenCaptureResult{}, err
 	}
+	var res proto.ScreenCaptureResult
+	err := withInputDesktop(stage, desktopReadWriteObjects, func() (err error) {
+		res, err = captureOnDesktop(p, stage)
+		return err
+	})
+	return res, err
+}
 
+// withInputDesktop runs fn on the calling OS thread with the desktop that
+// currently receives input attached with the given access rights, with the thread locked and never
+// unlocked: the thread desktop is per thread, and the runtime discards a
+// thread that stays locked when its goroutine ends, so the next call gets a
+// fresh thread that has no desktop attached yet. With a user token it fails
+// with errSecureDesktopActive while the secure desktop is showing.
+func withInputDesktop(stage string, access uintptr, fn func() error) error {
 	runtime.LockOSThread()
 	original, _, _ := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
-	desktop, err := attachInputDesktop(stage)
+	desktop, err := attachInputDesktop(stage, access)
 	if err != nil {
-		return proto.ScreenCaptureResult{}, err
+		return err
 	}
 	// CloseDesktop fails while the thread still uses the desktop, which would
-	// leak one handle per capture in the long-lived resident helper.
+	// leak one handle per call in the long-lived resident helper.
 	defer func() {
 		if original != 0 {
 			procSetThreadDesktop.Call(original)
 		}
 		procCloseDesktop.Call(desktop)
 	}()
+	return fn()
+}
 
+func captureOnDesktop(p screenParams, stage string) (proto.ScreenCaptureResult, error) {
 	monitors, err := enumerateMonitors()
 	if err != nil {
 		return proto.ScreenCaptureResult{}, err
@@ -194,8 +214,8 @@ func captureScreenStage(p screenParams, stage string) (proto.ScreenCaptureResult
 // attachInputDesktop makes the desktop that currently receives input the
 // calling thread's desktop. With a user token it is denied while the secure
 // desktop is showing, which is reported as errSecureDesktopActive.
-func attachInputDesktop(stage string) (uintptr, error) {
-	h, _, callErr := procOpenInputDesktop.Call(0, 0, desktopReadWriteObjects)
+func attachInputDesktop(stage string, access uintptr) (uintptr, error) {
+	h, _, callErr := procOpenInputDesktop.Call(0, 0, access)
 	if h == 0 {
 		if stage == screenStageUser && errors.Is(callErr, windows.ERROR_ACCESS_DENIED) {
 			return 0, errSecureDesktopActive
@@ -214,9 +234,12 @@ type monitorEntry struct {
 	dpiScale int
 }
 
-func enumerateMonitors() ([]monitorEntry, error) {
-	var found []monitorEntry
-	callback := syscall.NewCallback(func(hmon, hdc, rc, data uintptr) uintptr {
+// monitorMu guards monitorsFound for monitorEnumCallback, which is created once
+// because the Go runtime never frees a syscall.NewCallback slot.
+var (
+	monitorMu           sync.Mutex
+	monitorsFound       []monitorEntry
+	monitorEnumCallback = syscall.NewCallback(func(hmon, hdc, rc, data uintptr) uintptr {
 		info := monitorInfo{Size: uint32(unsafe.Sizeof(monitorInfo{}))}
 		if r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info))); r == 0 {
 			return 1
@@ -226,7 +249,7 @@ func enumerateMonitors() ([]monitorEntry, error) {
 		if hr, _, _ := procGetDpiForMonitor.Call(hmon, 0, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY))); hr == 0 && dpiX != 0 {
 			scale = int(dpiX) * 100 / 96
 		}
-		found = append(found, monitorEntry{
+		monitorsFound = append(monitorsFound, monitorEntry{
 			ScreenMonitor: proto.ScreenMonitor{
 				Primary: info.Flags&monitorInfoPrimary != 0,
 				Left:    int(info.Monitor.Left), Top: int(info.Monitor.Top),
@@ -236,7 +259,16 @@ func enumerateMonitors() ([]monitorEntry, error) {
 		})
 		return 1
 	})
-	if r, _, callErr := procEnumDisplayMonitors.Call(0, 0, callback, 0); r == 0 {
+)
+
+func enumerateMonitors() ([]monitorEntry, error) {
+	monitorMu.Lock()
+	defer monitorMu.Unlock()
+	monitorsFound = nil
+	r, _, callErr := procEnumDisplayMonitors.Call(0, 0, monitorEnumCallback, 0)
+	found := monitorsFound
+	monitorsFound = nil
+	if r == 0 {
 		return nil, fmt.Errorf("EnumDisplayMonitors: %w", callErr)
 	}
 	if len(found) == 0 {

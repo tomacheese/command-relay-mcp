@@ -126,7 +126,7 @@ func TestResidentRejectsInvalidRequestsWithoutCapturing(t *testing.T) {
 	})
 	cases := []struct{ name, request, message string }{
 		{"bad monitor", `{"monitor":"x"}` + "\n", `monitor must be "primary" or a non-negative index, got "x"`},
-		{"oversize", `{"monitor":"` + strings.Repeat("1", 4000) + `"}` + "\n", "screen request is 1025 bytes, above the 1024 byte limit"},
+		{"oversize", `{"monitor":"` + strings.Repeat("1", 4000) + `"}` + "\n", "screen request is 4015 bytes, above the 1024 byte limit"},
 	}
 	for _, c := range cases {
 		env := roundTrip(t, name, []byte(c.request))
@@ -156,7 +156,7 @@ func TestRunScreenCaptureBoundsASlowCaptureAndRefusesAnotherUntilItEnds(t *testi
 			released = true
 			close(release)
 		}
-		for captureInFlight.Load() {
+		for desktopInFlight.Load() {
 			time.Sleep(time.Millisecond)
 		}
 	}

@@ -86,7 +86,7 @@ func TestScreenCaptureUnavailableReasonFollowsTheRegistration(t *testing.T) {
 	if err := RegisterScreenHelper(`C:\somewhere\else\agent.exe`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := ScreenCaptureUnavailableReason(), "the screen capture helper is not registered: reinstall the service with --account user"; got != want {
+	if got, want := ScreenCaptureUnavailableReason(), "the screen and input helper is not registered: reinstall the service with --account user"; got != want {
 		t.Errorf("reason with another executable registered = %q, want %q", got, want)
 	}
 }

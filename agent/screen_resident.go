@@ -17,15 +17,15 @@ import (
 )
 
 // ScreenResidentArg is the hidden first argument that makes the Agent binary
-// stay resident in the interactive session and serve screenshots over a
-// named pipe to the Agent service of the same account.
+// stay resident in the interactive session and serve screen capture and
+// window/input requests over a named pipe to the Agent service of the same account.
 const ScreenResidentArg = "--screen-capture-resident"
 
 const screenRunValueName = "CommandRelayScreenHelper"
 
 const screenRequestMaxBytes = 1024
 
-const screenHelperNotRegisteredReason = "the screen capture helper is not registered: reinstall the service with --account user"
+const screenHelperNotRegisteredReason = "the screen and input helper is not registered: reinstall the service with --account user"
 
 // screenPipeName is keyed by session so the helper of the console session is
 // the only one the Agent talks to.
