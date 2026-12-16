@@ -68,6 +68,26 @@ func parseInstallFlags(args []string) (installOptions, error) {
 	return opts, nil
 }
 
+// uninstallOptions are the parsed flags of the uninstall subcommand.
+type uninstallOptions struct {
+	PurgeData bool
+}
+
+// parseUninstallFlags parses `uninstall [--purge-data]`.
+func parseUninstallFlags(args []string) (uninstallOptions, error) {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var opts uninstallOptions
+	fs.BoolVar(&opts.PurgeData, "purge-data", false, "")
+	if err := fs.Parse(args); err != nil {
+		return uninstallOptions{}, err
+	}
+	if fs.NArg() != 0 {
+		return uninstallOptions{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	return opts, nil
+}
+
 // installDirs returns where the service binary and the data (history
 // database, log file) live. The LocalSystem install directory sits under
 // Program Files so unprivileged users cannot replace a binary that runs as

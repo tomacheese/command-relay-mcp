@@ -18,6 +18,11 @@ const (
 	// TypeProbeStatus is an unsolicited Agent-to-Gateway message carrying
 	// the Agent's latest measured probes.
 	TypeProbeStatus = "probe_status"
+	// TypeDeregister is an unsolicited Agent-to-Gateway message asking the
+	// Gateway to forget the device of the session it is sent on.
+	TypeDeregister = "deregister"
+	// TypeDeregisterAck is the Gateway's reply once the device is removed.
+	TypeDeregisterAck = "deregister_ack"
 )
 
 // Method names identify the RPC being invoked, e.g. "process.read".

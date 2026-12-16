@@ -3,12 +3,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"command-relay-mcp/agent"
+	"command-relay-mcp/internal/version"
 )
 
 // fakeManager replaces the systemd user manager and returns the recorded
@@ -18,12 +22,16 @@ func fakeManager(t *testing.T, failOn string) *[]string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("DEVICE_ID", "pc1")
 	t.Setenv("DEVICE_SECRET", "s3cret")
 	t.Setenv("GATEWAY_URL", "wss://gw.example/agent/ws")
 	var calls []string
 	origRun, origLook, origLinger := runSystemctl, lookPath, lingerDisabled
 	t.Cleanup(func() { runSystemctl, lookPath, lingerDisabled = origRun, origLook, origLinger })
+	origDeregister := deregisterFromGateway
+	t.Cleanup(func() { deregisterFromGateway = origDeregister })
+	deregisterFromGateway = func(context.Context, agent.Config) error { return nil }
 	lookPath = func(string) (string, error) { return "/usr/bin/systemctl", nil }
 	lingerDisabled = func() bool { return false }
 	runSystemctl = func(args ...string) (string, error) {
@@ -206,5 +214,131 @@ func TestInstallBinary_SkipsWhenAlreadyDestination(t *testing.T) {
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("destination was replaced: %v %v", info, err)
+	}
+}
+
+func TestUninstall_DeregistersAfterStopAndBeforeUnitRemoval(t *testing.T) {
+	calls := fakeManager(t, "")
+	if err := runInstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	*calls = nil
+	p := paths(t)
+	var got agent.Config
+	var callsAtDeregister []string
+	unitPresent := false
+	deregisterFromGateway = func(_ context.Context, cfg agent.Config) error {
+		got = cfg
+		callsAtDeregister = append([]string(nil), *calls...)
+		unitPresent = exists(p.unitPath)
+		return nil
+	}
+	if err := runUninstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := (agent.Config{DeviceID: "pc1", DeviceSecret: "s3cret", GatewayURL: "wss://gw.example/agent/ws", AgentVersion: version.Version}); !reflect.DeepEqual(got, want) {
+		t.Errorf("cfg = %+v, want %+v", got, want)
+	}
+	if want := []string{"disable --now command-relay-agent.service"}; !reflect.DeepEqual(callsAtDeregister, want) {
+		t.Errorf("systemctl calls before deregistering = %q, want %q", callsAtDeregister, want)
+	}
+	if !unitPresent {
+		t.Error("the unit file was already gone when deregistering, so its settings could not have been read")
+	}
+}
+
+func TestUninstall_ProceedsWhenDeregistrationFails(t *testing.T) {
+	calls := fakeManager(t, "")
+	if err := runInstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	*calls = nil
+	deregisterFromGateway = func(context.Context, agent.Config) error { return errors.New("gateway down") }
+	if err := runUninstall(nil); err != nil {
+		t.Fatalf("a failed deregistration must not fail uninstall: %v", err)
+	}
+	if exists(paths(t).unitPath) {
+		t.Fatal("unit file was left behind")
+	}
+	if want := []string{"disable --now command-relay-agent.service", "daemon-reload"}; !reflect.DeepEqual(*calls, want) {
+		t.Fatalf("calls = %q, want %q", *calls, want)
+	}
+}
+
+func TestUninstall_SkipsDeregistrationWhenUnitLacksSettings(t *testing.T) {
+	fakeManager(t, "")
+	if err := runInstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	p := paths(t)
+	unit, _ := os.ReadFile(p.unitPath)
+	var kept []string
+	for _, line := range strings.Split(string(unit), "\n") {
+		if !strings.Contains(line, "DEVICE_SECRET") {
+			kept = append(kept, line)
+		}
+	}
+	if err := os.WriteFile(p.unitPath, []byte(strings.Join(kept, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	deregisterFromGateway = func(context.Context, agent.Config) error { called = true; return nil }
+	if err := runUninstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	if called || exists(p.unitPath) {
+		t.Fatalf("deregistration called = %v, unit still present = %v", called, exists(p.unitPath))
+	}
+}
+
+func TestUninstall_PurgeDataRemovesStateDirAndBinaryOnly(t *testing.T) {
+	fakeManager(t, "")
+	if err := runInstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	p := paths(t)
+	state := stateDir(p.home, "")
+	writeTree(t, state, "history.db", "logs/a.log")
+	sibling := filepath.Join(p.binDir, "other-tool")
+	writeTree(t, p.binDir, "other-tool")
+
+	if err := runUninstall([]string{"--purge-data"}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(state) || exists(p.binPath) {
+		t.Fatalf("state dir present = %v, binary present = %v", exists(state), exists(p.binPath))
+	}
+	if !exists(sibling) {
+		t.Fatal("a sibling file in the shared bin directory was deleted")
+	}
+}
+
+func TestUninstall_WithoutPurgeDataKeepsStateDirAndBinary(t *testing.T) {
+	fakeManager(t, "")
+	if err := runInstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	p := paths(t)
+	state := stateDir(p.home, "")
+	writeTree(t, state, "history.db")
+	if err := runUninstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(state) || !exists(p.binPath) {
+		t.Fatalf("state dir present = %v, binary present = %v", exists(state), exists(p.binPath))
+	}
+}
+
+func TestUninstall_RejectsBadFlagBeforeTouchingAnything(t *testing.T) {
+	calls := fakeManager(t, "")
+	if err := runInstall(nil); err != nil {
+		t.Fatal(err)
+	}
+	*calls = nil
+	if err := runUninstall([]string{"--bogus"}); err == nil || err.Error() != "flag provided but not defined: -bogus" {
+		t.Fatalf("error = %v", err)
+	}
+	if len(*calls) != 0 || !exists(paths(t).unitPath) {
+		t.Fatalf("calls = %q, unit present = %v", *calls, exists(paths(t).unitPath))
 	}
 }

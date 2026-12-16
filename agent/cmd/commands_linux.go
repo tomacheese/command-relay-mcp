@@ -62,11 +62,6 @@ func resolvePaths() (installedPaths, error) {
 	return p, nil
 }
 
-func exists(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
-}
-
 // runInstall copies the running binary to ~/.local/bin, writes the user unit
 // and starts it.
 func runInstall(args []string) error {
@@ -129,10 +124,13 @@ func rollbackUnit(unitPath string, cause error) error {
 	return cause
 }
 
-// runUninstall stops and disables the unit and removes its file; the binary
-// and the state directory stay.
+// runUninstall stops and disables the unit, tells the Gateway to forget the
+// device, and removes the unit file. The binary and the state directory stay
+// unless --purge-data is given. The Gateway is told only after the stop,
+// because a still-running Agent would reconnect and register the device again.
 func runUninstall(args []string) error {
-	if err := rejectArgs("uninstall", args); err != nil {
+	opts, err := parseUninstallFlags(args)
+	if err != nil {
 		return err
 	}
 	p, err := resolvePaths()
@@ -142,18 +140,53 @@ func runUninstall(args []string) error {
 	if !exists(p.unitPath) {
 		return errUnitNotInstalled
 	}
+	var settings map[string]string
+	if unit, err := os.ReadFile(p.unitPath); err == nil {
+		settings = parseUnitEnv(string(unit))
+	} else {
+		fmt.Fprintf(os.Stderr, "warning: cannot read %s: %v\n", p.unitPath, err)
+	}
 	if err := systemctl("disable", "--now", unitName); err != nil {
 		return err
 	}
+	deregisterDevice(settings, os.Stdout, os.Stderr)
 	if err := os.Remove(p.unitPath); err != nil {
 		return err
 	}
 	if err := systemctl("daemon-reload"); err != nil {
 		return fmt.Errorf("%w; run `systemctl --user daemon-reload` yourself", err)
 	}
-	fmt.Printf("removed %s; the binary %s and the state directory were left in place\n", p.unitPath, p.binPath)
 	if exists(dropInDir(p.unitDir)) {
 		fmt.Fprintf(os.Stderr, "warning: %s was left in place; it holds operator overrides (possibly DEVICE_SECRET), delete it before running install\n", dropInDir(p.unitDir))
+	}
+	if !opts.PurgeData {
+		fmt.Printf("removed %s; the binary %s and the state directory were left in place\n", p.unitPath, p.binPath)
+		return nil
+	}
+	fmt.Printf("removed %s\n", p.unitPath)
+	return purgeData(p, settings)
+}
+
+// purgeData deletes the state directory and the installed binary. Only the
+// binary file is removed from ~/.local/bin, which other tools share.
+func purgeData(p installedPaths, settings map[string]string) error {
+	state := stateDir(p.home, os.Getenv("XDG_STATE_HOME"))
+	if custom := settings["HISTORY_DB_PATH"]; custom != "" && !strings.HasPrefix(custom, "%S/") && !strings.HasPrefix(custom, state+string(filepath.Separator)) {
+		fmt.Printf("note: HISTORY_DB_PATH of the unit is %s, which is outside %s and was not deleted\n", custom, state)
+	}
+	var errs []error
+	if _, err := removeTree(state, ""); err != nil {
+		errs = append(errs, err)
+	} else {
+		fmt.Printf("removed the state directory %s\n", state)
+	}
+	if err := os.Remove(p.binPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	} else {
+		fmt.Printf("removed the binary %s; %s itself was kept\n", p.binPath, p.binDir)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("the unit was removed but --purge-data did not finish: %w", err)
 	}
 	return nil
 }
