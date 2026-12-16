@@ -236,20 +236,34 @@ func openInstalledService() (*mgr.Mgr, *mgr.Service, error) {
 	return m, s, nil
 }
 
-func runUninstall() error {
+// runUninstall stops the service, tells the Gateway to forget the device and
+// deletes the service. The install and data directories stay unless
+// --purge-data is given. The Gateway is told only after the stop, because a
+// still-running Agent would reconnect and register the device again.
+func runUninstall(args []string) error {
+	opts, err := parseUninstallFlags(args)
+	if err != nil {
+		return err
+	}
 	m, s, err := openInstalledService()
 	if err != nil {
 		return err
 	}
 	defer m.Disconnect()
 	defer s.Close()
+	// The service's registry key, and with it its settings, is gone once the
+	// service is deleted.
+	settings := map[string]string{}
+	for _, key := range append([]string{"HISTORY_DB_PATH"}, requiredServiceEnvKeys...) {
+		settings[key] = serviceEnvValue(key)
+	}
+	config, configErr := s.Config()
 	if err := winsvc.Stop(s, serviceWaitTimeout); err != nil {
 		return err
 	}
-	// The service's registry key, and with it its HISTORY_DB_PATH, is gone
-	// once the service is deleted.
+	deregisterDevice(settings, os.Stdout, os.Stderr)
 	statePath := ""
-	if historyDB := serviceEnvValue("HISTORY_DB_PATH"); historyDB != "" {
+	if historyDB := settings["HISTORY_DB_PATH"]; historyDB != "" {
 		statePath = grantStatePath(historyDB)
 	} else {
 		fmt.Fprintln(os.Stderr, "warning: cannot read HISTORY_DB_PATH from the service environment; only the fixed drive roots will be revoked, not COMMAND_READ_ROOTS entries")
@@ -258,12 +272,71 @@ func runUninstall() error {
 	if err := s.Delete(); err != nil {
 		return fmt.Errorf("delete service %s: %w", winsvc.Name, err)
 	}
-	fmt.Printf("removed service %s; the install and data directories were left in place\n", winsvc.Name)
+	if opts.PurgeData {
+		fmt.Printf("removed service %s\n", winsvc.Name)
+	} else {
+		fmt.Printf("removed service %s; the install and data directories were left in place\n", winsvc.Name)
+	}
 	removeScreenHelper(installedExe)
 	if err := revokeSandboxGrants(backend.AppContainerProfileName, statePath); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: the command_read sandbox grants were not fully removed: %v\n", err)
 	}
+	if !opts.PurgeData {
+		return nil
+	}
+	if configErr != nil {
+		return fmt.Errorf("the service was removed but --purge-data was skipped: cannot read the service account: %w", configErr)
+	}
+	return purgeData(config.ServiceStartName, installedExe)
+}
+
+// purgeData deletes the canonical install and data directories of the account
+// type the service ran as. The data directory goes after the sandbox grants
+// are revoked, which read a file in it. Both directories are deleted only when
+// the installed executable lies in the install directory, so a hand-edited
+// service, or an uninstall run by another account, cannot make this delete
+// directories that are not this Agent's. Windows cannot delete the running
+// executable, so when this process is the installed copy it is left behind.
+func purgeData(startName, installedExe string) error {
+	account := accountUser
+	if startName == "" || strings.EqualFold(startName, "LocalSystem") {
+		account = accountSystem
+	}
+	installDir, dataDir, err := installDirs(account, os.Getenv("ProgramFiles"), os.Getenv("ProgramData"), os.Getenv("LOCALAPPDATA"))
+	if err != nil {
+		return fmt.Errorf("the service was removed but --purge-data did not run: %w", err)
+	}
+	if installedExe == "" || !sameDirectory(filepath.Dir(installedExe), installDir) {
+		fmt.Fprintf(os.Stderr, "warning: the installed executable %q is not in the standard install directory %s, so neither it nor the data directory %s was deleted\n", installedExe, installDir, dataDir)
+		return nil
+	}
+	var errs []error
+	self, _ := os.Executable()
+	kept, err := removeTree(installDir, self)
+	switch {
+	case err != nil:
+		errs = append(errs, err)
+	case kept:
+		fmt.Printf("removed the install directory %s except the running executable\n", installDir)
+		fmt.Printf("note: %s is the running executable and cannot be deleted while it runs; delete %s after this process exits\n", self, installDir)
+	default:
+		fmt.Printf("removed the install directory %s\n", installDir)
+	}
+	if _, err := removeTree(dataDir, ""); err != nil {
+		errs = append(errs, err)
+	} else {
+		fmt.Printf("removed the data directory %s\n", dataDir)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("the service was removed but --purge-data did not finish: %w", err)
+	}
 	return nil
+}
+
+func sameDirectory(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // serviceEnvValue returns a value from the service's stored Environment, or

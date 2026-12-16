@@ -40,7 +40,7 @@ type KnownDevice struct {
 }
 
 // Registry tracks online Agents and remembers every device that has
-// connected. Memory-only unless built with NewPersistentRegistry.
+// connected until it deregisters. Memory-only unless built with NewPersistentRegistry.
 type Registry struct {
 	mu      sync.Mutex
 	conns   map[string]*AgentConn
@@ -115,6 +115,26 @@ func (r *Registry) SetProbes(c *AgentConn, p proto.Probes) {
 	save := r.snapshotLocked()
 	r.mu.Unlock()
 	save()
+}
+
+// Deregister forgets the device of c entirely, so it no longer appears in
+// List and the persisted file drops it. It applies only when deviceID is the
+// device c authenticated as and c is still the connection registered for it,
+// so one Agent can neither forget another device nor act from a superseded
+// session. It reports whether the device was removed; the caller closes c.
+func (r *Registry) Deregister(c *AgentConn, deviceID string) bool {
+	r.mu.Lock()
+	if deviceID != c.deviceID || r.conns[c.deviceID] != c {
+		r.mu.Unlock()
+		return false
+	}
+	delete(r.conns, c.deviceID)
+	delete(r.known, c.deviceID)
+	save := r.snapshotLocked()
+	r.mu.Unlock()
+	save()
+	log.Printf("gateway: device %q deregistered", c.deviceID)
+	return true
 }
 
 // Unregister removes c from the registry, but only if c is still the
