@@ -50,9 +50,9 @@ jobs:
       - name: 👀 Validate deploy files
         run: |
           go build -o /tmp/command-relay-agent ./agent/cmd
-          sudo install -m 0755 /tmp/command-relay-agent /usr/local/bin/command-relay-agent
+          install -D -m 0755 /tmp/command-relay-agent "$HOME/.local/bin/command-relay-agent"
           systemd-analyze verify --user deploy/systemd/command-relay-agent.service
-          sudo rm -f /usr/local/bin/command-relay-agent
+          rm -f "$HOME/.local/bin/command-relay-agent"
 
   build-windows:
     runs-on: windows-latest

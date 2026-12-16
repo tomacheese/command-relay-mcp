@@ -105,11 +105,10 @@ var serviceEnvKeys = []string{
 
 var requiredServiceEnvKeys = []string{"DEVICE_ID", "DEVICE_SECRET", "GATEWAY_URL"}
 
-// serviceEnv builds the KEY=VALUE entries stored as the service's
-// environment. environ is os.Environ()-style. HISTORY_DB_PATH and
-// LOG_FILE_PATH default to files in dataDir because a service has no usable
-// working directory and no console.
-func serviceEnv(environ []string, dataDir string) ([]string, error) {
+// presentServiceEnv returns the non-empty Agent settings of an
+// os.Environ()-style slice keyed by upper-cased name, and fails when a
+// required one is missing.
+func presentServiceEnv(environ []string) (map[string]string, error) {
 	present := map[string]string{}
 	for _, entry := range environ {
 		key, value, ok := strings.Cut(entry, "=")
@@ -121,6 +120,18 @@ func serviceEnv(environ []string, dataDir string) ([]string, error) {
 		if present[key] == "" {
 			return nil, fmt.Errorf("required env var %s not set", key)
 		}
+	}
+	return present, nil
+}
+
+// serviceEnv builds the KEY=VALUE entries stored as the service's
+// environment. environ is os.Environ()-style. HISTORY_DB_PATH and
+// LOG_FILE_PATH default to files in dataDir because a service has no usable
+// working directory and no console.
+func serviceEnv(environ []string, dataDir string) ([]string, error) {
+	present, err := presentServiceEnv(environ)
+	if err != nil {
+		return nil, err
 	}
 	if present["HISTORY_DB_PATH"] == "" {
 		present["HISTORY_DB_PATH"] = joinWindowsPath(dataDir, "history.db")
