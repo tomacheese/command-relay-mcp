@@ -30,6 +30,8 @@ type Connection struct {
 	capabilities proto.Capabilities
 	// updates is optional: without it the Agent reports no update status.
 	updates UpdateSource
+	// probes is optional: without it the Agent reports no measured probes.
+	probes ProbeSource
 	// wg tracks every in-flight per-request handler goroutine across
 	// reconnects. It is owned by Connection, not scoped to a single
 	// runOnce call, so a slow handler left over from a dead connection
@@ -46,6 +48,13 @@ func NewConnection(cfg Config, d *Dispatcher, caps proto.Capabilities) *Connecti
 // every hello and push it to the Gateway after each change. Call it before Run.
 func (c *Connection) WithUpdateSource(src UpdateSource) *Connection {
 	c.updates = src
+	return c
+}
+
+// WithProbeSource makes the Connection report src's measured probes in every
+// hello and push them to the Gateway after each measurement. Call it before Run.
+func (c *Connection) WithProbeSource(src ProbeSource) *Connection {
+	c.probes = src
 	return c
 }
 
@@ -96,6 +105,11 @@ func (c *Connection) runOnce(ctx context.Context) error {
 		status := c.updates.Status()
 		hello.Update = &status
 	}
+	if c.probes != nil {
+		if snapshot := c.probes.Snapshot(); !snapshot.IsEmpty() {
+			hello.Probes = &snapshot
+		}
+	}
 	helloData, err := json.Marshal(hello)
 	if err != nil {
 		return err
@@ -118,17 +132,14 @@ func (c *Connection) runOnce(ctx context.Context) error {
 	// before runOnce returns or it could swallow the next connection's
 	// signal. A swallowed change still reaches the Gateway in the next hello.
 	if c.updates != nil {
-		updatesCtx, cancelUpdates := context.WithCancel(ctx)
-		var updatesDone sync.WaitGroup
-		updatesDone.Add(1)
-		go func() {
-			defer updatesDone.Done()
-			c.pushUpdates(updatesCtx, ws, &writeMu)
-		}()
-		defer func() {
-			cancelUpdates()
-			updatesDone.Wait()
-		}()
+		defer c.startPush(ctx, ws, &writeMu, c.updates.Changes(), func() any {
+			return proto.UpdateStatusMessage{Type: proto.TypeUpdateStatus, Update: c.updates.Status()}
+		})()
+	}
+	if c.probes != nil {
+		defer c.startPush(ctx, ws, &writeMu, c.probes.Changes(), func() any {
+			return proto.ProbeStatusMessage{Type: proto.TypeProbeStatus, Probes: c.probes.Snapshot()}
+		})()
 	}
 
 	// Multiple RPCs are multiplexed on this one connection, so a slow
@@ -173,30 +184,40 @@ func (c *Connection) runOnce(ctx context.Context) error {
 	}
 }
 
-// pushUpdates sends an update_status frame with the current status after
-// every change signal, until ctx is done. A failed write closes the
-// connection so Run reconnects and the next hello reports the status.
-func (c *Connection) pushUpdates(ctx context.Context, ws *websocket.Conn, writeMu *sync.Mutex) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-c.updates.Changes():
-			data, err := json.Marshal(proto.UpdateStatusMessage{Type: proto.TypeUpdateStatus, Update: c.updates.Status()})
-			if err != nil {
-				log.Printf("agent: failed to marshal update status: %v", err)
-				continue
-			}
-			writeMu.Lock()
-			err = ws.Write(ctx, websocket.MessageText, data)
-			writeMu.Unlock()
-			if err != nil {
-				if ctx.Err() == nil {
-					ws.CloseNow()
-				}
+// startPush sends frame() after every signal on changes until the returned
+// stop function is called. A failed write closes the connection so Run
+// reconnects and the next hello reports the current state.
+func (c *Connection) startPush(ctx context.Context, ws *websocket.Conn, writeMu *sync.Mutex, changes <-chan struct{}, frame func() any) (stop func()) {
+	pushCtx, cancel := context.WithCancel(ctx)
+	var done sync.WaitGroup
+	done.Add(1)
+	go func() {
+		defer done.Done()
+		for {
+			select {
+			case <-pushCtx.Done():
 				return
+			case <-changes:
+				data, err := json.Marshal(frame())
+				if err != nil {
+					log.Printf("agent: failed to marshal status frame: %v", err)
+					continue
+				}
+				writeMu.Lock()
+				err = ws.Write(pushCtx, websocket.MessageText, data)
+				writeMu.Unlock()
+				if err != nil {
+					if pushCtx.Err() == nil {
+						ws.CloseNow()
+					}
+					return
+				}
 			}
 		}
+	}()
+	return func() {
+		cancel()
+		done.Wait()
 	}
 }
 

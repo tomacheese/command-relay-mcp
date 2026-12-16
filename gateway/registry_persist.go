@@ -50,6 +50,14 @@ func NewPersistentRegistry(path string) (*Registry, error) {
 				u := d.Update.Sanitized()
 				d.Update = &u
 			}
+			if d.Probes != nil {
+				p := d.Probes.Sanitized()
+				if p.IsEmpty() {
+					d.Probes = nil
+				} else {
+					d.Probes = &p
+				}
+			}
 			r.known[d.DeviceID] = &d
 		}
 	case !errors.Is(err, os.ErrNotExist):
