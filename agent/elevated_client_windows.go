@@ -116,6 +116,9 @@ func inputViaElevated(ctx context.Context, request []byte) (json.RawMessage, err
 	switch outcome {
 	case elevatedPipeOK:
 	case elevatedPipeError:
+		if errors.Is(err, windows.ERROR_PIPE_BUSY) {
+			return nil, &proto.RPCError{Code: proto.ErrTimeout, Message: "the elevated input service is busy; nothing was sent"}
+		}
 		return nil, elevatedUnavailable("connect to the elevated input pipe: %v", err)
 	default:
 		return nil, elevatedUnavailable("%s", elevatedPipeReason(outcome))

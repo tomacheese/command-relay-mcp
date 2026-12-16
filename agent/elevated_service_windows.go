@@ -145,7 +145,7 @@ func serveElevatedConnection(pipe windows.Handle, cfg elevatedConfig) {
 func runElevatedHelper(ctx context.Context, session uint32, request []byte) ([]byte, error) {
 	token, err := systemTokenForSession(session)
 	if err != nil {
-		return nil, inputFailed("prepare the SYSTEM token: %v", err)
+		return nil, elevatedUnavailable("prepare the SYSTEM token: %v", err)
 	}
 	defer token.Close()
 	return runHelperProcess(ctx, token, []string{InputHelperArg}, request, "input helper")

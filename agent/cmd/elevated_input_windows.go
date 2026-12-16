@@ -37,9 +37,21 @@ func runInstallElevatedInput(args []string) error {
 	if err != nil {
 		return err
 	}
-	sid, _, _, err := windows.LookupSID("", accountLookupName(account))
+	lookup := accountLookupName(account)
+	if lookup != account {
+		host, err := windows.ComputerName()
+		if err != nil {
+			return fmt.Errorf("read the computer name: %w", err)
+		}
+		// An unqualified name may resolve to a well-known or domain account.
+		lookup = host + `\` + lookup
+	}
+	sid, _, accType, err := windows.LookupSID("", lookup)
 	if err != nil {
 		return fmt.Errorf("look up the SID of %s: %w", account, err)
+	}
+	if accType != windows.SidTypeUser {
+		return fmt.Errorf("%s is not a user account", account)
 	}
 	installDir, dataDir, err := elevatedInputDirs(os.Getenv("ProgramFiles"), os.Getenv("ProgramData"))
 	if err != nil {
@@ -110,10 +122,10 @@ func installedAgentAccount(m *mgr.Mgr) (account, exe string, err error) {
 	return account, exe, nil
 }
 
-// requireTrustedOwner refuses a directory that an unprivileged account owns, or
-// a junction or symlink: its owner could change the DACL again or redirect the
-// SYSTEM service's log file, and the owner of a link's target says nothing
-// about who controls the link.
+// requireTrustedOwner refuses a directory that an unprivileged account owns.
+// It also refuses a reparse point or a non-directory: the owner of a link's
+// target says nothing about who controls the link, and a redirect would steer
+// the SYSTEM service's log file.
 func requireTrustedOwner(dir string) error {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {

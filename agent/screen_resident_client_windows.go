@@ -19,7 +19,7 @@ import (
 const (
 	residentConnectTimeout = 3 * time.Second
 	wtsUserName            = 5 // WTS_INFO_CLASS WTSUserName
-	wtsDomainName          = 7 // WTS_INFO_CLASS WTSDomainName
+	wtsDomainName          = 7
 )
 
 // Seams so tests can point the client at an in-process server and a chosen

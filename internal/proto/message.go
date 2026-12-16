@@ -162,11 +162,9 @@ const (
 	// ErrInputFailed is returned by the window and input tools for any other
 	// helper or OS failure; the message carries the cause.
 	ErrInputFailed = "input_failed"
-	// ErrElevatedInputUnavailable is returned by window.focus, keyboard.send
-	// and mouse.click with elevated set when the elevated input component
-	// cannot be used (not installed, not running, not reachable by this
-	// account, or the Agent runs as LocalSystem). Nothing was sent; the
-	// message names the cause.
+	// ErrElevatedInputUnavailable is returned with elevated set when the
+	// elevated input component cannot be used. Nothing was sent; the message
+	// names the cause.
 	ErrElevatedInputUnavailable = "elevated_input_unavailable"
 )
 

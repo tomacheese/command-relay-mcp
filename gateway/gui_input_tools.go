@@ -47,8 +47,7 @@ const guiInputCommonNote = "Windows Agents only, in both install modes (LocalSys
 	"Not an access-control boundary: command_exec is already unrestricted, and the audit log records only the device (typed text, handles, titles and coordinates are not recorded). " +
 	"An Agent that predates these tools answers invalid_request: unknown method."
 
-// elevatedNote describes the elevated argument shared by the three tools that
-// can take it.
+// elevatedNote is appended to the description of each tool that takes elevated.
 const elevatedNote = "elevated (default false) sends the request through the optional elevated input component of a user-account Windows Agent, a separate LocalSystem service an administrator installs with `install-elevated-input`, so input can reach windows above medium integrity such as credential dialogs (for example a passkey picker) on the default desktop. " +
 	"Without the component, or on a LocalSystem Agent, elevated fails with elevated_input_unavailable (nothing is sent; devices_list shows capabilities.probes.elevated_input). The same safety rules apply, and the secure desktop stays out of scope. "
 
