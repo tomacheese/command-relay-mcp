@@ -28,7 +28,7 @@ gofmt -l .             # CI runs `go fmt ./...` and fails on any diff
 docker build -t command-relay-mcp .   # Gateway image only
 ```
 
-CI (`.github/workflows/build.yml`) also runs `systemd-analyze verify --user` on `deploy/systemd/command-relay-agent.service`. Releases: the Gateway image goes to GHCR and the Agent binary (linux amd64/arm64 as tar.gz, windows amd64 as zip) is released with GoReleaser (`.goreleaser.yaml`), both under one version tag (`.github/workflows/release.yml`). Do not commit build output; `dist/` is ignored, so build binaries outside the repo or with `-o /tmp/...`.
+CI (`.github/workflows/build.yml`) also runs `systemd-analyze verify --user` on `deploy/systemd/command-relay-agent.service`. Releases: the Gateway image goes to GHCR and the Agent binary (linux amd64/arm64 as tar.gz, windows amd64 as zip) is released with GoReleaser (`.goreleaser.yaml`), both under one version tag (`.github/workflows/release.yml`). A release bumps the major version only when the merged PR title (the squash-merge commit subject) carries `!`; a `BREAKING CHANGE` footer alone does not, and the `next-version` job in `release.yml` applies this rule. Do not commit build output; `dist/` is ignored, so build binaries outside the repo or with `-o /tmp/...`.
 
 ## Verification Environment
 

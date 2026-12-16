@@ -93,12 +93,56 @@ jobs:
       - name: Approval granted
         run: echo "Approval gate passed"
 
+  # Major only when a commit subject since the last stable tag carries `!`
+  # (the template's analyzer would need the footer too); a footer alone never
+  # requests one. Passing `version` disables the template's duplicate-release
+  # guard, so it is passed only for these rare major releases, on push only.
+  next-version:
+    name: Calculate major version
+    needs: approval-gate
+    if: always() && needs.approval-gate.result == 'success' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.major.outputs.version }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Request a major version for a breaking subject
+        id: major
+        run: |
+          latest=$(git tag --list 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          if [ -z "$latest" ]; then
+            echo "No stable tag; the template calculates the version"
+            exit 0
+          fi
+          # Read the subjects first: grep -q exits on the first match and, with
+          # pipefail, the resulting SIGPIPE in git log would read as "no match".
+          subjects=$(git log --format=%s "${latest}..HEAD")
+          if grep -Eq '^[a-z]+(\([^)]*\))?!: ' <<< "$subjects"; then
+            major=${latest#v}
+            major=${major%%.*}
+            echo "version=$((major + 1)).0.0" >> "$GITHUB_OUTPUT"
+            echo "A subject since ${latest} carries '!'; requesting $((major + 1)).0.0"
+          else
+            echo "No '!' subject since ${latest}; the template calculates the version"
+          fi
+
   docker-ci-gateway:
     name: Docker CI (gateway)
-    needs: approval-gate
-    if: always() && needs.approval-gate.result == 'success'
+    needs: [approval-gate, next-version]
+    # A failed next-version must not fall through to a release with another
+    # version; it is skipped on every event except push.
+    if: always() && needs.approval-gate.result == 'success' && (needs.next-version.result == 'success' || needs.next-version.result == 'skipped')
     uses: book000/templates/.github/workflows/reusable-docker.yml@master
     with:
+      version: ${{ needs.next-version.outputs.version }}
       targets: >-
         [
           { imageName: "tomacheese/command-relay-mcp", context: ".", file: "Dockerfile", packageName: "command-relay-mcp" }
