@@ -351,13 +351,7 @@ func serviceEnvValue(name string) string {
 	if err != nil {
 		return ""
 	}
-	prefix := name + "="
-	for _, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			return strings.TrimPrefix(entry, prefix)
-		}
-	}
-	return ""
+	return envEntry(env, name)
 }
 
 func runStart() error {

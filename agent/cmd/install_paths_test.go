@@ -160,3 +160,30 @@ func TestServiceEnv_CopiesTheSecondGateway(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceEnv_RejectsAnUnusableSecondGateway(t *testing.T) {
+	base := []string{"DEVICE_ID=a", "DEVICE_SECRET=s3cret", "GATEWAY_URL=wss://gw.example/agent/ws"}
+	for want, extra := range map[string][]string{
+		"GATEWAY_URL_2 is set without DEVICE_SECRET_2": {"GATEWAY_URL_2=wss://b.example/agent/ws"},
+		"GATEWAY_URL_2 must differ from GATEWAY_URL":   {"GATEWAY_URL_2=wss://gw.example/agent/ws", "DEVICE_SECRET_2=0ther"},
+	} {
+		if _, err := serviceEnv(append(extra, base...), `C:\data`); err == nil || err.Error() != want {
+			t.Errorf("serviceEnv error = %v, want %q", err, want)
+		}
+	}
+	if _, err := serviceEnv(append([]string{"DEVICE_SECRET_2=0ther"}, base...), `C:\data`); err != nil {
+		t.Errorf("DEVICE_SECRET_2 alone: %v", err)
+	}
+}
+
+func TestEnvEntry_ReadsBackStoredSettings(t *testing.T) {
+	env, err := serviceEnv([]string{"DEVICE_ID=a", "DEVICE_SECRET=b", "GATEWAY_URL=c", "GATEWAY_URL_2=d=1", "DEVICE_SECRET_2=e"}, `C:\data`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"GATEWAY_URL": "c", "GATEWAY_URL_2": "d=1", "DEVICE_SECRET_2": "e", "DEFAULT_SHELL": ""} {
+		if got := envEntry(env, name); got != want {
+			t.Errorf("envEntry(%s) = %q, want %q", name, got, want)
+		}
+	}
+}
