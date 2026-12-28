@@ -41,6 +41,9 @@ func TestE2E_SecondGatewayBinary(t *testing.T) {
 		"GATEWAY_URL_2=ws://"+b.addr+"/agent/ws",
 		"AUTO_UPDATE_ENABLED=false",
 		"HISTORY_DB_PATH="+filepath.Join(t.TempDir(), "history.db"),
+		// A Windows Agent would otherwise grant sandbox access to all of C:\
+		// before it connects, which outlasts the wait below on a fresh machine.
+		"COMMAND_READ_ROOTS="+t.TempDir(),
 	)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
