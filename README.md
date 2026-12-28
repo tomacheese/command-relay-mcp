@@ -376,14 +376,35 @@ The Agent runs on Linux (amd64, arm64) and Windows (amd64). Sandboxed `command_r
 
 #### Connecting to a second Gateway
 
-One Agent can stay connected to two Gateways at once. Set `GATEWAY_URL_2` and `DEVICE_SECRET_2` (that Gateway's `AGENT_SHARED_SECRET`) alongside the settings below; `DEVICE_ID` is shared. If `DEVICE_SECRET_2` is missing, or `GATEWAY_URL_2` equals `GATEWAY_URL`, the Agent logs an error, ignores the second Gateway and stays connected to the first.
+One Agent can stay connected to two Gateways at once. Set `GATEWAY_URL_2` and `DEVICE_SECRET_2` (that Gateway's `AGENT_SHARED_SECRET`) alongside the settings below; `DEVICE_ID` is shared. If `DEVICE_SECRET_2` is missing, or `GATEWAY_URL_2` equals `GATEWAY_URL`, the Agent logs an error, ignores the second Gateway and stays connected to the first. `install` fails in either of these two cases.
 
 - Processes, execution history and transfers are shared: a client of either Gateway can see and control executions started through the other. This is not an access-control boundary.
 - Commands inherit the Agent's environment, so a client of either Gateway can read the other Gateway's secret, and with it connect to that Gateway as any `DEVICE_ID`. Connect only Gateways that trust each other's clients to this degree.
 - A request is answered on the connection it arrived on and is never resent.
 - Self-update is per process: an update drops both connections, whichever Gateway triggered it.
 - Do not use two host names that reach the same Gateway; the two connections keep replacing each other.
-- An already installed Agent gains the second Gateway only after `uninstall` and then `install` with both settings in the environment. `install` stores only what is in its environment, so set every other setting again too, and on Windows pass the same `--account` (and `--password-env` for `user`) again; otherwise settings such as `COMMAND_READ_ROOTS` are silently lost and the service is reinstalled as `LocalSystem`.
+- To add the second Gateway to an installed Agent without reinstalling, edit its stored settings and restart it. The restart ends the Agent's running processes. A manual edit is not validated, so set `DEVICE_SECRET_2` together with `GATEWAY_URL_2`, and make `GATEWAY_URL_2` differ from `GATEWAY_URL`.
+  - Linux: in the `[Service]` section of the installed unit file (`~/.config/systemd/user/command-relay-agent.service`, or under `$XDG_CONFIG_HOME`), remove any existing `Environment=` line that sets either name and add the following two lines unindented and quoted, writing `\` as `\\`, `"` as `\"` and `%` as `%%` in the values (the form `install` writes and `uninstall` reads back). Then run `systemctl --user daemon-reload` and `systemctl --user restart command-relay-agent`.
+
+    ```ini
+    Environment="GATEWAY_URL_2=wss://second-gateway.example.com/agent/ws"
+    Environment="DEVICE_SECRET_2=secret"
+    ```
+
+  - Windows: from an elevated prompt, add `GATEWAY_URL_2=...` and `DEVICE_SECRET_2=...` (upper-case names) to the `REG_MULTI_SZ` value `Environment` of `HKLM\SYSTEM\CurrentControlSet\Services\command-relay-agent`, keeping the existing entries and replacing rather than duplicating an entry of the same name, then restart the service. In PowerShell:
+
+    ```powershell
+    & {
+      $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\command-relay-agent'
+      $new = @{ GATEWAY_URL_2 = 'wss://second-gateway.example.com/agent/ws'; DEVICE_SECRET_2 = 'secret' }
+      $old = (Get-ItemProperty -Path $key -Name Environment -ErrorAction Stop).Environment
+      $kept = @($old | Where-Object { -not $new.ContainsKey(($_ -split '=', 2)[0]) })
+      $added = @($new.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })
+      Set-ItemProperty -Path $key -Name Environment -Value ([string[]]($kept + $added)) -ErrorAction Stop
+      Restart-Service command-relay-agent
+    }
+    ```
+
 - On Linux, adding the two settings through a systemd drop-in (`systemctl --user edit command-relay-agent`) also connects the second Gateway, but `uninstall` reads only the unit file, so it does not remove the device from that Gateway, and `install` refuses to run while the drop-in directory exists.
 - An Agent older than this feature silently ignores both settings, so after a downgrade only the first Gateway is connected and `uninstall` removes the device only from it.
 

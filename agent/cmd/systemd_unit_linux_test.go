@@ -140,4 +140,8 @@ func TestRenderUnit_SecondGateway(t *testing.T) {
 			t.Errorf("unit lacks %s", want)
 		}
 	}
+	env := parseUnitEnv(got)
+	if env["GATEWAY_URL_2"] != "wss://b/agent/ws" || env["DEVICE_SECRET_2"] != "0ther" {
+		t.Errorf("read back GATEWAY_URL_2 = %q, DEVICE_SECRET_2 = %q", env["GATEWAY_URL_2"], env["DEVICE_SECRET_2"])
+	}
 }

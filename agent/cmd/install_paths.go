@@ -127,7 +127,7 @@ var requiredServiceEnvKeys = []string{"DEVICE_ID", "DEVICE_SECRET", "GATEWAY_URL
 
 // presentServiceEnv returns the non-empty Agent settings of an
 // os.Environ()-style slice keyed by upper-cased name, and fails when a
-// required one is missing.
+// required one is missing or the Agent would ignore the second Gateway.
 func presentServiceEnv(environ []string) (map[string]string, error) {
 	present := map[string]string{}
 	for _, entry := range environ {
@@ -139,6 +139,14 @@ func presentServiceEnv(environ []string) (map[string]string, error) {
 	for _, key := range requiredServiceEnvKeys {
 		if present[key] == "" {
 			return nil, fmt.Errorf("required env var %s not set", key)
+		}
+	}
+	if second := present["GATEWAY_URL_2"]; second != "" {
+		if present["DEVICE_SECRET_2"] == "" {
+			return nil, errors.New("GATEWAY_URL_2 is set without DEVICE_SECRET_2")
+		}
+		if second == present["GATEWAY_URL"] {
+			return nil, errors.New("GATEWAY_URL_2 must differ from GATEWAY_URL")
 		}
 	}
 	return present, nil
@@ -166,4 +174,14 @@ func serviceEnv(environ []string, dataDir string) ([]string, error) {
 		}
 	}
 	return env, nil
+}
+
+// envEntry returns the value of the first name=value entry, or "".
+func envEntry(env []string, name string) string {
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, name+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
