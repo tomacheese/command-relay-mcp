@@ -20,28 +20,39 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// deregisterDevice asks the Gateway to forget the device described by the
-// stored service settings. It never fails the uninstall: a missing setting or
-// a failed call prints a warning, because the Gateway record is the only thing
-// that can then remain.
+// deregisterDevice asks every configured Gateway to forget the device
+// described by the stored service settings. It never fails the uninstall: a
+// missing setting or a failed call prints a warning, because the Gateway record
+// is the only thing that can then remain.
 func deregisterDevice(settings map[string]string, out, errOut io.Writer) {
-	warn := func(reason string) {
-		fmt.Fprintf(errOut, "warning: could not remove the device from the Gateway (%s); the Gateway may keep listing it as an offline device\n", reason)
+	warn := func(gateway, reason string) {
+		fmt.Fprintf(errOut, "warning: could not remove the device from the Gateway%s (%s); the Gateway may keep listing it as an offline device\n", gateway, reason)
 	}
 	for _, key := range requiredServiceEnvKeys {
 		if settings[key] == "" {
-			warn(key + " is not stored for the installed service")
+			warn("", key+" is not stored for the installed service")
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), agent.DeregisterTimeout)
-	defer cancel()
-	cfg := agent.Config{DeviceID: settings["DEVICE_ID"], DeviceSecret: settings["DEVICE_SECRET"], GatewayURL: settings["GATEWAY_URL"], AgentVersion: version.Version}
-	if err := deregisterFromGateway(ctx, cfg); err != nil {
-		warn(err.Error())
-		return
+	gateways := agent.Config{
+		DeviceID: settings["DEVICE_ID"], DeviceSecret: settings["DEVICE_SECRET"], GatewayURL: settings["GATEWAY_URL"],
+		DeviceSecret2: settings["DEVICE_SECRET_2"], GatewayURL2: settings["GATEWAY_URL_2"], AgentVersion: version.Version,
+	}.Gateways()
+	for _, cfg := range gateways {
+		// The URL tells the lines apart only when there is more than one.
+		name := ""
+		if len(gateways) > 1 {
+			name = " " + cfg.RedactedGatewayURL()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), agent.DeregisterTimeout)
+		err := deregisterFromGateway(ctx, cfg)
+		cancel()
+		if err != nil {
+			warn(name, err.Error())
+			continue
+		}
+		fmt.Fprintf(out, "removed the device from the Gateway%s\n", name)
 	}
-	fmt.Fprintln(out, "removed the device from the Gateway")
 }
 
 // removeTree deletes dir recursively except the file keep, which on Windows

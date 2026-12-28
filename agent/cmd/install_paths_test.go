@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -145,5 +146,17 @@ func TestInvokingUserName(t *testing.T) {
 				t.Fatalf("invokingUserName(%q, %q) = %q, want %q", c.uid, c.username, got, c.want)
 			}
 		})
+	}
+}
+
+func TestServiceEnv_CopiesTheSecondGateway(t *testing.T) {
+	env, err := serviceEnv([]string{"DEVICE_ID=a", "DEVICE_SECRET=b", "GATEWAY_URL=c", "GATEWAY_URL_2=d", "DEVICE_SECRET_2=e"}, `C:\data`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"GATEWAY_URL_2=d", "DEVICE_SECRET_2=e"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("env = %q, want %q", env, want)
+		}
 	}
 }

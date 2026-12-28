@@ -15,9 +15,13 @@ import (
 
 // Config holds every Agent setting, sourced from environment variables.
 type Config struct {
-	DeviceID           string
-	DeviceSecret       string
-	GatewayURL         string
+	DeviceID     string
+	DeviceSecret string
+	GatewayURL   string
+	// GatewayURL2 and DeviceSecret2 describe the optional second Gateway.
+	// Read them through Gateways, which decides whether they are usable.
+	GatewayURL2        string
+	DeviceSecret2      string
 	DefaultShell       []string // e.g. []string{"/bin/bash", "-lc"} or a PowerShell path on Windows
 	StdoutBufferBytes  int
 	StderrBufferBytes  int
@@ -46,6 +50,8 @@ func LoadConfig() Config {
 		DeviceID:              os.Getenv("DEVICE_ID"),
 		DeviceSecret:          os.Getenv("DEVICE_SECRET"),
 		GatewayURL:            os.Getenv("GATEWAY_URL"),
+		GatewayURL2:           os.Getenv("GATEWAY_URL_2"),
+		DeviceSecret2:         os.Getenv("DEVICE_SECRET_2"),
 		DefaultShell:          loadDefaultShell(),
 		StdoutBufferBytes:     envIntMinOr("STDOUT_BUFFER_BYTES", 0, 4<<20),
 		StderrBufferBytes:     envIntMinOr("STDERR_BUFFER_BYTES", 0, 4<<20),

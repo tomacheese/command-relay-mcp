@@ -195,6 +195,32 @@ func TestDeregisterDevice_MissingSettingSkipsTheCall(t *testing.T) {
 	}
 }
 
+func TestDeregisterDevice_FirstGatewayFailureDoesNotSkipTheSecond(t *testing.T) {
+	var called []string
+	stubDeregister(t, func(_ context.Context, cfg agent.Config) error {
+		called = append(called, cfg.GatewayURL+" "+cfg.DeviceSecret)
+		if len(called) == 1 {
+			return errors.New("dial refused")
+		}
+		return nil
+	})
+	var out, errOut bytes.Buffer
+	deregisterDevice(map[string]string{
+		"DEVICE_ID": "pc1", "DEVICE_SECRET": "s3cret", "GATEWAY_URL": "wss://a/agent/ws",
+		"DEVICE_SECRET_2": "0ther", "GATEWAY_URL_2": "wss://b/agent/ws",
+	}, &out, &errOut)
+	if want := []string{"wss://a/agent/ws s3cret", "wss://b/agent/ws 0ther"}; !reflect.DeepEqual(called, want) {
+		t.Errorf("called = %q, want %q", called, want)
+	}
+	if want := "removed the device from the Gateway wss://b/agent/ws\n"; out.String() != want {
+		t.Errorf("stdout = %q, want %q", out.String(), want)
+	}
+	want := "warning: could not remove the device from the Gateway wss://a/agent/ws (dial refused); the Gateway may keep listing it as an offline device\n"
+	if errOut.String() != want {
+		t.Errorf("stderr = %q, want %q", errOut.String(), want)
+	}
+}
+
 func TestRemoveTree_RemovesASymlinkedDirectoryWithoutFollowingIt(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside")
 	writeTree(t, outside, "precious.txt")

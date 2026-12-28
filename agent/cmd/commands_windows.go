@@ -254,7 +254,7 @@ func runUninstall(args []string) error {
 	// The service's registry key, and with it its settings, is gone once the
 	// service is deleted.
 	settings := map[string]string{}
-	for _, key := range append([]string{"HISTORY_DB_PATH"}, requiredServiceEnvKeys...) {
+	for _, key := range append([]string{"HISTORY_DB_PATH", "GATEWAY_URL_2", "DEVICE_SECRET_2"}, requiredServiceEnvKeys...) {
 		settings[key] = serviceEnvValue(key)
 	}
 	config, configErr := s.Config()

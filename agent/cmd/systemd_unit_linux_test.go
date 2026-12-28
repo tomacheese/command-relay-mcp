@@ -129,3 +129,15 @@ func TestRejectArgs(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestRenderUnit_SecondGateway(t *testing.T) {
+	got, err := renderUnit(systemd.Unit, append([]string{"GATEWAY_URL_2=wss://b/agent/ws", "DEVICE_SECRET_2=0ther"}, requiredEnv...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`Environment="GATEWAY_URL_2=wss://b/agent/ws"`, `Environment="DEVICE_SECRET_2=0ther"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("unit lacks %s", want)
+		}
+	}
+}
