@@ -72,7 +72,7 @@ func (c *Connection) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err := c.runOnce(ctx); err != nil {
-			log.Printf("agent: connection lost: %v (retrying in %s)", err, backoff)
+			log.Printf("agent: connection to %s lost: %v (retrying in %s)", c.cfg.RedactedGatewayURL(), err, backoff)
 		}
 		select {
 		case <-ctx.Done():

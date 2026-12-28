@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -81,7 +83,7 @@ func cmdShellWarning(goos string, shell []string) string {
 	return "agent: DEFAULT_SHELL is cmd.exe, which is not supported: non-ASCII output (for example Japanese) can be garbled even after chcp 65001. Use PowerShell (pwsh or powershell) instead"
 }
 
-// runAgent connects to the Gateway and serves requests until ctx is
+// runAgent connects to every configured Gateway and serves requests until ctx is
 // canceled, then terminates every managed process tree. It returns nil for
 // a stop requested through ctx.
 func runAgent(ctx context.Context, cfg agent.Config) error {
@@ -193,10 +195,7 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	prober := agent.NewProber(agent.CollectProbes)
 	prober.Measure(ctx)
 	go prober.Run(ctx)
-	conn := agent.NewConnection(cfg, d, caps).WithUpdateSource(updater).WithProbeSource(prober)
-
-	log.Printf("agent: connecting to %s as device %q", cfg.RedactedGatewayURL(), cfg.DeviceID)
-	runErr := conn.Run(ctx)
+	runErr := runConnections(ctx, cfg.Gateways(), d, caps, updater, prober)
 
 	// A graceful stop terminates every process tree this Agent started, not
 	// just the Agent itself. On Linux the systemd unit's
@@ -213,6 +212,27 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 		return runErr
 	}
 	return nil
+}
+
+// runConnections keeps one Connection per Gateway running over the shared
+// Dispatcher and returns once every one of them has stopped, so no handler is
+// still running when the caller terminates the managed processes.
+func runConnections(ctx context.Context, gateways []agent.Config, d *agent.Dispatcher, caps proto.Capabilities, updates agent.UpdateSource, probes agent.ProbeSource) error {
+	updateViews := agent.FanOutUpdates(ctx, updates, len(gateways))
+	probeViews := agent.FanOutProbes(ctx, probes, len(gateways))
+	errs := make([]error, len(gateways))
+	var wg sync.WaitGroup
+	for i, gw := range gateways {
+		conn := agent.NewConnection(gw, d, caps).WithUpdateSource(updateViews[i]).WithProbeSource(probeViews[i])
+		log.Printf("agent: connecting to %s as device %q", gw.RedactedGatewayURL(), gw.DeviceID)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = conn.Run(ctx)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func envOr(key, fallback string) string {

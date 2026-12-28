@@ -117,7 +117,7 @@ func joinWindowsPath(dir, name string) string {
 // serviceEnvKeys are the Agent settings copied from the installing
 // process's environment into the service's registry environment.
 var serviceEnvKeys = []string{
-	"DEVICE_ID", "DEVICE_SECRET", "GATEWAY_URL", "DEFAULT_SHELL",
+	"DEVICE_ID", "DEVICE_SECRET", "GATEWAY_URL", "DEVICE_SECRET_2", "GATEWAY_URL_2", "DEFAULT_SHELL",
 	"STDOUT_BUFFER_BYTES", "STDERR_BUFFER_BYTES", "FINISHED_PROCESS_TTL", "HISTORY_RETENTION",
 	"AUTO_UPDATE_ENABLED", "AUTO_UPDATE_INTERVAL", "AUTO_UPDATE_RELEASES_URL", "HISTORY_DB_PATH", "LOG_FILE_PATH",
 	"COMMAND_READ_ROOTS",
