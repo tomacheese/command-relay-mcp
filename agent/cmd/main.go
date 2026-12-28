@@ -83,7 +83,7 @@ func cmdShellWarning(goos string, shell []string) string {
 	return "agent: DEFAULT_SHELL is cmd.exe, which is not supported: non-ASCII output (for example Japanese) can be garbled even after chcp 65001. Use PowerShell (pwsh or powershell) instead"
 }
 
-// runAgent connects to the Gateway and serves requests until ctx is
+// runAgent connects to every configured Gateway and serves requests until ctx is
 // canceled, then terminates every managed process tree. It returns nil for
 // a stop requested through ctx.
 func runAgent(ctx context.Context, cfg agent.Config) error {

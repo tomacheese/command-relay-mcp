@@ -27,7 +27,8 @@ func waitSignal(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
-// The second subscriber is never drained, like a disconnected Connection.
+// The second subscriber is not drained while signals arrive, like a
+// disconnected Connection.
 func TestFanOutUpdates_IdleSubscriberDoesNotDelayOthers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -4,7 +4,9 @@ import "log"
 
 // Gateways returns one Config per Gateway to connect to: c itself, plus a copy
 // pointing at the second Gateway when that one is configured. An unusable
-// second Gateway is logged and left out, so a typo never cuts off the first.
+// second Gateway is logged and left out, so it does not stop the first from
+// being connected. URLs are compared as strings: two spellings of one Gateway
+// are not detected.
 func (c Config) Gateways() []Config {
 	gateways := []Config{c}
 	switch {

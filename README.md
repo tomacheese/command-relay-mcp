@@ -383,7 +383,8 @@ One Agent can stay connected to two Gateways at once. Set `GATEWAY_URL_2` and `D
 - A request is answered on the connection it arrived on and is never resent.
 - Self-update is per process: an update drops both connections, whichever Gateway triggered it.
 - Do not use two host names that reach the same Gateway; the two connections keep replacing each other.
-- An already installed Agent gains the second Gateway only after `uninstall` and then `install` with both settings in the environment.
+- An already installed Agent gains the second Gateway only after `uninstall` and then `install` with both settings in the environment. `install` stores only what is in its environment, so set every other setting again too, and on Windows pass the same `--account` (and `--password-env` for `user`) again; otherwise settings such as `COMMAND_READ_ROOTS` are silently lost and the service is reinstalled as `LocalSystem`.
+- On Linux, adding the two settings through a systemd drop-in (`systemctl --user edit command-relay-agent`) also connects the second Gateway, but `uninstall` reads only the unit file, so it does not remove the device from that Gateway, and `install` refuses to run while the drop-in directory exists.
 - An Agent older than this feature silently ignores both settings, so after a downgrade only the first Gateway is connected and `uninstall` removes the device only from it.
 
 #### Linux
